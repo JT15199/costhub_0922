@@ -20,7 +20,19 @@
 .dashboard-redesign .dashboard-metric:first-child { border-radius:15px 0 0 15px; }
 .dashboard-redesign .dashboard-metric:last-child { border-right:0; border-radius:0 15px 15px 0; }
 .dashboard-redesign .dashboard-metric > span { display:flex; align-items:center; gap:8px; margin:0; color:var(--dashboard-muted); font-size:12px; line-height:1.4; }
-.dashboard-redesign .dashboard-metric > span .anticon { font-size:16px; color:var(--dashboard-muted); }
+.dashboard-redesign .dashboard-metric { --metric-ink:var(--color-primary); }
+.dashboard-redesign .dashboard-metric.is-risk { --metric-ink:var(--color-error); }
+.dashboard-redesign .dashboard-metric.is-review { --metric-ink:var(--color-warning); }
+.dashboard-redesign .dashboard-metric.is-good { --metric-ink:var(--color-success); }
+.dashboard-redesign .dashboard-metric > span .anticon {
+  display:inline-grid; place-items:center; flex:none; width:26px; height:26px; border-radius:8px;
+  font-size:16px; color:var(--metric-ink);
+  background:color-mix(in srgb,var(--metric-ink) 10%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--metric-ink) 12%,transparent);
+}
+@container workbench (max-width:1040px) {
+  .dashboard-redesign .dashboard-metric > span .anticon { width:auto; height:auto; box-shadow:none; background:none; }
+}
 .dashboard-redesign .dashboard-metric strong { grid-column:2; grid-row:1 / span 2; font:600 30px/1.2 var(--font-sans,'Segoe UI',sans-serif); color:var(--color-text-primary); letter-spacing:-.03em; }
 .dashboard-redesign .dashboard-metric em { margin:0; color:var(--dashboard-muted); font-size:11px; line-height:1.4; font-style:normal; white-space:normal; }
 .dashboard-redesign .dashboard-metric.is-risk strong { color:var(--color-error,#c54f47); }
