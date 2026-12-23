@@ -1,10 +1,14 @@
+import { formatMoney } from '../formatMoney';
+import { Alert } from '../uiFeedback';
+import { EmojiIcon } from '../iconMap';
+import { formatQuoteMoney } from '../tenderQuote';
 // 工具结果可视化（v2.3.19，2026-08-19 用户：体验的结果可视化很重要——分析结果直接看图）
 // 原则：代码级确定（不依赖模型），从工具参数+库数据渲染；与文本结论并存；v2 视觉
 import { useEffect, useState } from 'react';
-import ReactECharts from 'echarts-for-react/esm/core';
+import ReactECharts from './InteractiveChart';
 import echarts from '../echartsSetup';
-import { Alert, Empty, Table, Tag, Popconfirm, Spin } from 'antd';
-import { getProjects, getProjectBOMs, getTargets, getCompetitors, getCompetitorBOMs, getSellingPoints, getSellingPointMaps, getLatestTrendSnapshot, getSupplierPriceProfiles, getTenderOverview, getTenderMatrix } from '../db';
+import { Empty, Table, Tag, Popconfirm, Spin } from 'antd';
+import { getProjects, getProjectBOMs, getTargets, getSellingPoints, getSellingPointMaps, getLatestTrendSnapshot, getSupplierPriceProfiles, getTenderOverview, getTenderComparison } from '../db';
 import { computeSellingPointRows, computeModuleValueRows, type ModuleValueRow } from '../sellingPointAnalyzer';
 import { computeTargetStatuses } from '../targetInsight';
 import ModuleValueMatrix from './ModuleValueMatrix';
@@ -35,8 +39,23 @@ interface ViewData {
 function fromStructuredResult(toolId: string, result: AiToolResult<unknown>): ViewData | null {
   if (!result.ok || !result.data) return null;
   const data: any = result.data;
-  const moneyText = (v: unknown) => v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? '待补证据' : `¥${Number(v).toFixed(2)}`;
+  const moneyText = (v: unknown) => v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? '待补证据' : `¥${formatMoney(Number(v))}`;
   const money = (v: number) => <span style={mono}>{moneyText(v)}</span>;
+  if (toolId === 'query_competitor_bom' || toolId === 'query_competitor_review_draft') {
+    const rangeText=(e:any)=>e && e.kind!=='unknown' ? `${moneyText(e.min)}～${moneyText(e.max)}` : '成本未知 / 来源待补';
+    return {type:'table',title:toolId==='query_competitor_bom'?`${data.competitor?.brand || ''} ${data.competitor?.model || ''} · ${data.version?'历史审核 BOM':'当前 BOM'} · 总区间 ${data.range?`${moneyText(data.range.min)}～${moneyText(data.range.max)}`:'待补证据'}`:`${data.file || ''} · 竞品审核疑点`,columns:[
+      {title:'模块',dataIndex:'module'},{title:'名称',dataIndex:'name'},{title:'型号',dataIndex:'model'},{title:'规格',dataIndex:'specs'},
+      {title:'用量',dataIndex:'quantity',render:(v:unknown)=>v??'未知'},{title:'单价依据区间',dataIndex:'evidence',render:rangeText},
+      {title:'原表位置',render:(_:unknown,r:any)=>`${r.source?.sheet || r.sheet || ''} / 第${r.source?.row || r.row || '?'}行`},
+      {title:'疑点',dataIndex:'issues',render:(v:string[])=>v?.join('；') || ''},
+    ],rows:data.rows || []};
+  }
+  if (toolId === 'compare_project_competitor') return {type:'table',title:`${data.project?.code || ''}${data.project?.skuCode?' / '+data.project.skuCode:''} · 模块成本对照`,columns:[
+    {title:'我方模块',dataIndex:'module'},{title:'我方成本',dataIndex:'ourCost',render:money},
+    {title:'竞品区间',render:(_:unknown,r:any)=>`${moneyText(r.competitorMin)}～${moneyText(r.competitorMax)}`},
+    {title:'我方减竞品',render:(_:unknown,r:any)=>`${moneyText(r.deltaMin)}～${moneyText(r.deltaMax)}`},
+    {title:'双方行数',render:(_:unknown,r:any)=>`${r.ourRows} / ${r.competitorRows}`},
+  ],rows:data.rows || []};
   if (toolId === 'query_projects') {
     return { type: 'table', title: '项目概览', columns: [
       { title: '项目', dataIndex: 'code' }, { title: '名称', dataIndex: 'name' }, { title: 'BOM成本', dataIndex: 'bomCost', align: 'right', render: money },
@@ -58,8 +77,8 @@ function fromStructuredResult(toolId: string, result: AiToolResult<unknown>): Vi
     ], rows: data as any[] };
   }
   if (toolId === 'query_tender_analysis') {
-    const rows = (data.rows || []).map((row: any) => ({ ...row, offersText: (row.offers || []).map((o: any) => `${o.supplier} ${moneyText(o.lineTotal)} [${o.relation}]`).join('；'), lowText: row.comparableLow ? `${row.comparableLow.supplier} ${moneyText(row.comparableLow.lineTotal)}` : '待确认' }));
-    return { type: 'table', title: `${data.project?.code || ''} 招标比价`, columns: [
+    const rows = (data.rows || []).map((row: any) => ({ ...row, offersText: (row.offers || []).map((o: any) => `${o.supplier} ${formatQuoteMoney(o.lineTotal, o.currency)} [${o.comparisonIssues?.join('；') || o.relation}]`).join('；'), lowText: row.comparableLow ? `${row.comparableLow.supplier} ${formatQuoteMoney(row.comparableLow.lineTotal, row.currency)}` : '待确认' }));
+    return { type: 'table', title: `${data.project?.code || ''} 招标比价${data.config ? ' · ' + data.config : ''}`, columns: [
       { title: '物料', dataIndex: 'material' }, { title: '模块', dataIndex: 'module' }, { title: '供应商报价', dataIndex: 'offersText' },
       { title: '可比最低', dataIndex: 'lowText' }, { title: '可谈机会', dataIndex: 'opportunity', align: 'right', render: money },
     ], rows };
@@ -174,25 +193,6 @@ async function loadData(toolId: string, args: any): Promise<ViewData | null> {
       const modRows = computeModuleValueRows(rows, moduleCosts);
       return { type: 'matrix', title: p.code + ' 模块价值矩阵', matrixRows: modRows, modRows };
     }
-    if (toolId === 'query_competitor_bom') {
-      const comps = await getCompetitors();
-      const list = comps.filter((c: any) => (!args?.brand || String(c.brand || '').includes(args.brand)) && (!args?.model || String(c.model || '').includes(args.model)));
-      const out: any[] = [];
-      for (const c of list.slice(0, 5)) {
-        const boms = await getCompetitorBOMs(c.id);
-        out.push({ code: (c.brand || '') + ' ' + (c.model || ''), price: c.market_price, bom: c.bom_cost, tier: c.tier || '', mods: boms.length });
-      }
-      return {
-        type: 'competitor', title: '竞品对比',
-        columns: [
-          { title: '竞品', dataIndex: 'code' }, { title: '档位', dataIndex: 'tier' },
-          { title: '售价', dataIndex: 'price', align: 'right', render: (v: number) => <span style={mono}>¥{(v || 0).toFixed(0)}</span> },
-          { title: '估算BOM', dataIndex: 'bom', align: 'right', render: (v: number) => <b style={mono}>¥{(v || 0).toFixed(0)}</b> },
-          { title: '模块数', dataIndex: 'mods', align: 'center' },
-        ],
-        rows: out,
-      };
-    }
     if (toolId === 'query_supplier_profile') {
       const rows = await getSupplierPriceProfiles();
       const list = (rows || []).filter((r: any) => !args?.supplier || String(r.supplier_name || '').includes(String(args.supplier || '')));
@@ -241,23 +241,27 @@ async function loadData(toolId: string, args: any): Promise<ViewData | null> {
     }
     if (toolId === 'query_tender_analysis') {
       const projs = (await getProjects('', '', '')).filter((p: any) => !p.is_deleted);
-      const p = projs.find((x: any) => x.code === args?.project_code);
-      if (!p) return null;
-      const [overview, matrix] = await Promise.all([getTenderOverview(p.id), getTenderMatrix(p.id)]);
+      const projects = projs.filter(project => (!args?.project_code || project.code === args.project_code)
+        && (!args?.project_id || Number(project.id) === Number(args.project_id)));
+      if ((!args?.project_code && !args?.project_id) || projects.length !== 1) return null;
+      const p = projects[0];
+      const comparison = await getTenderComparison(p.id, args?.config || undefined);
+      const { matrix } = comparison;
+      const overview = await getTenderOverview(p.id, comparison);
       if (!matrix.length) return null;
       const suppliers = [...new Set(matrix.flatMap(row => Object.keys(row.offers)))];
       const columns: any[] = [
         { title: '器件', dataIndex: 'name', width: 160 },
         ...suppliers.map(s => ({ title: s, dataIndex: 'supplier_' + s, align: 'right', render: (v: any) => v || '—' })),
         { title: '可比最低', dataIndex: 'low', align: 'right' },
-        { title: '机会', dataIndex: 'opportunity', align: 'right', render: (v: number) => <b style={{ color: v > 0 ? '#C0392B' : '#5F5D54' }}>{v > 0 ? '¥' + v.toFixed(2) : '—'}</b> },
+        { title: '机会', dataIndex: 'opportunity', align: 'right', render: (v: string) => v },
       ];
       const rows = matrix.slice().sort((a, b) => b.opportunity - a.opportunity).slice(0, 12).map(row => {
-        const item: any = { name: (row.moduleName ? row.moduleName + ' · ' : '') + row.materialName, low: row.comparableLow ? '¥' + row.comparableLow.lineTotal.toFixed(2) : '待确认', opportunity: row.opportunity };
-        suppliers.forEach(s => { const offer = row.offers[s]; item['supplier_' + s] = offer ? '¥' + offer.lineTotal.toFixed(2) + (offer.relationType === 'unmatched' ? ' · 待确认' : '') : ''; });
+        const item: any = { name: (row.moduleName ? row.moduleName + ' · ' : '') + row.materialName + ' · ' + row.conditionSummary, low: row.comparableLow ? formatQuoteMoney(row.comparableLow.lineTotal, Object.values(row.offers)[0]?.terms.currency) : '待确认', opportunity: formatQuoteMoney(row.opportunity, Object.values(row.offers)[0]?.terms.currency) };
+        suppliers.forEach(s => { const offer = row.offers[s]; item['supplier_' + s] = !offer ? '' : offer.lineTotal == null ? '待补价格' : `${offer.terms.currency} ${formatMoney(offer.lineTotal)}${offer.comparisonIssues.length ? ' · ' + offer.comparisonIssues.join('；') : ''}`; });
         return item;
       });
-      return { type: 'table', title: p.code + ' 招标比价 · ' + (overview.currentRound ? `第${overview.currentRound.roundNo}轮` : '当前') + ` · 可比覆盖 ${Math.round(overview.summary.comparableCoverage * 100)}% · 理论组合底价 ¥${overview.summary.theoreticalLow.toFixed(2)}`, columns, rows };
+      return { type: 'table', title: p.code + ' 招标比价 · ' + comparison.config + ' · ' + (overview.currentRound ? `第${overview.currentRound.roundNo}轮` : '当前') + ` · 可比覆盖 ${Math.round(overview.summary.comparableCoverage * 100)}% · 理论组合底价 ${formatQuoteMoney(overview.summary.theoreticalLow, comparison.suppliers[0]?.currency)}`, columns, rows };
     }
     if (toolId === 'visualize_cost_analysis') {
       const codes = String(args?.project_codes || '').split(/[,，]/).map((x: string) => x.trim()).filter(Boolean).slice(0, 8);
@@ -280,7 +284,7 @@ async function loadData(toolId: string, args: any): Promise<ViewData | null> {
       const dimensionLabel = dimension === 'module' ? '模块' : dimension === 'main_category' ? '大类' : '子类';
       const title = codes.join(' vs ') + ' · 按' + dimensionLabel + '成本';
       if (chartType === 'pie' && rowsByProject.length === 1) {
-        const data = [...rowsByProject[0].values.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => ({ name, value: Number(value.toFixed(2)) }));
+        const data = [...rowsByProject[0].values.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => ({ name, value: value }));
         return { type: 'chart', title, chartOption: {
           tooltip: { trigger: 'item', formatter: '{b}<br/>¥{c}（{d}%）' }, color: COLORS,
           legend: { type: 'scroll', bottom: 0, textStyle: { fontSize: 10 } },
@@ -297,7 +301,7 @@ async function loadData(toolId: string, args: any): Promise<ViewData | null> {
           xAxis: { type: 'category', data: sorted.map(x => x[0]), axisLabel: { rotate: 28, fontSize: 10 } },
           yAxis: [{ type: 'value', name: '成本 ¥' }, { type: 'value', name: '累计占比', min: 0, max: 100, axisLabel: { formatter: '{value}%' } }],
           series: [
-            { name: '成本', type: 'bar', data: sorted.map(x => Number(x[1].toFixed(2))), itemStyle: { color: '#6366F1', borderRadius: [4, 4, 0, 0] } },
+            { name: '成本', type: 'bar', data: sorted.map(x => x[1]), itemStyle: { color: '#6366F1', borderRadius: [4, 4, 0, 0] } },
             { name: '累计占比', type: 'line', yAxisIndex: 1, data: cumulative, smooth: true, symbolSize: 5, lineStyle: { color: '#F59E0B', width: 2 } },
           ],
         } };
@@ -307,7 +311,7 @@ async function loadData(toolId: string, args: any): Promise<ViewData | null> {
       return { type: 'chart', title, chartOption: {
         tooltip: { trigger: 'axis' }, legend: { bottom: 0 }, grid: { left: 52, right: 16, top: 24, bottom: 58 },
         xAxis: { type: 'category', data: cats, axisLabel: { rotate: 28, fontSize: 10 } }, yAxis: { type: 'value', name: '成本 ¥' },
-        series: rowsByProject.map((r, i) => ({ name: r.code, type: 'bar', data: cats.map(c => Number((r.values.get(c) || 0).toFixed(2))), itemStyle: { color: COLORS[i % COLORS.length], borderRadius: [3, 3, 0, 0] } })),
+        series: rowsByProject.map((r, i) => ({ name: r.code, type: 'bar', data: cats.map(c => (r.values.get(c) || 0)), itemStyle: { color: COLORS[i % COLORS.length], borderRadius: [3, 3, 0, 0] } })),
       } };
     }
     if (toolId === 'insight_material_trend' || toolId === 'query_material_insight') {
@@ -360,9 +364,9 @@ export default function ToolResultView({ toolId, args, result }: { toolId: strin
   if (!data) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无可展示的结构化结果" />;
   const visualEmpty = ['table', 'competitor'].includes(data.type) ? !(data.rows || []).length : data.type === 'pie' ? !(data.pie || []).length : data.type === 'bar' ? !(data.cats || []).length : data.type === 'chart' ? !data.chartOption : false;
   return (
-    <div style={{ background: '#FBFAF6', border: '1px solid #E6E4DC', borderRadius: 8, padding: '8px 10px', marginTop: 6 }}>
+    <div style={{ padding: '6px 0', marginTop: 6 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-        {data.title && <div style={{ fontSize: 11, fontWeight: 700, color: '#181713' }}>{data.title}</div>}
+        {data.title && <div style={{ fontSize: 11, fontWeight: 700 }}>{data.title}</div>}
         {result && <EvidenceDrawer evidence={result.evidence || []} />}
         {['query_project_cost', 'query_project_bom', 'query_project_module_value'].includes(toolId) && args?.project_code && (
           <a style={{ fontSize: 10.5, color: '#0A84FF', marginLeft: 'auto', cursor: 'pointer', flexShrink: 0 }} onClick={async () => {
@@ -378,7 +382,7 @@ export default function ToolResultView({ toolId, args, result }: { toolId: strin
       </div>
       {result && (result.warnings.length > 0 || result.freshness) && (
         <div style={{ fontSize: 10.5, color: '#7C6F58', marginBottom: 6 }}>
-          {result.warnings.length > 0 && <span>⚠ {result.warnings.join('；')} · </span>}
+          {result.warnings.length > 0 && <span><EmojiIcon e="⚠" /> {result.warnings.join('；')} · </span>}
           数据截至 {result.freshness}
         </div>
       )}

@@ -69,8 +69,8 @@ export interface BridgedInsightResult {
 // ==================== 脱敏上下文（提示词红线：任何模型都不收原始 detail） ====================
 // 建议类型 → 无敏感描述（不含型号/金额/供应商/项目代号）
 const TYPE_DESC: Record<string, string> = {
-  stale_part_price: '某物料长期未调价，需评估议价空间',
-  stale_project_cost: '某项目整机成本长期未变动，需评估推动议价的方向',
+  stale_part_price: '历史物料时间提醒已停用，不依据时间判断议价空间',
+  stale_project_cost: '整机报价日期较早，需复核报价有效性；没有可比证据不判断偏高或可降价',
   target_gap: '某项目某领域成本超目标，需降本建议',
   single_supplier: '某物料存在单一供货风险，需供应风险管理建议',
 };

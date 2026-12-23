@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { buildLocalChatBody } from '../localBackend';
+import { buildLocalChatBody, normalizeLocalBackend, localModelsPath, localChatPath, modelOptionsKey, localImageParts } from '../localBackend';
 import { runLocalProductionSampleAcceptance, runLocalSampleAcceptance } from '../ai/piCapability';
 
 describe('local backend contracts', () => {
+  it('preserves native image bytes and rejects remote, malformed and oversized attachments', () => {
+    expect(localImageParts(['data:image/png;base64,YQ=='])).toEqual([{mimeType:'image/png',data:'YQ=='}]);
+    for(const urls of [['https://example.com/private.png'],['data:text/html;base64,YQ=='],['data:image/png;base64,bad'],Array(5).fill('data:image/png;base64,YQ=='),['data:image/png;base64,'+'a'.repeat(28*1024*1024)]])expect(()=>localImageParts(urls)).toThrow();
+  });
+  it('defaults new settings to llama.cpp while respecting an explicit Ollama selection', () => {
+    expect(normalizeLocalBackend(undefined)).toBe('llama.cpp');
+    expect(normalizeLocalBackend('ollama')).toBe('ollama');
+  });
   it('forwards the saved output cap while only Ollama receives a per-request context size', () => {
     const options = { context: 32768, maxTokens: 4096 };
     const llama = buildLocalChatBody('llama.cpp', 'test-model', [], options) as any;
@@ -20,6 +28,16 @@ describe('local backend contracts', () => {
     expect(body).not.toHaveProperty('temperature');
     expect(body).toHaveProperty('chat_template_kwargs.enable_thinking', true);
     expect(buildLocalChatBody('llama.cpp', 'qwen3.8-27b', [], { temperature: 0.4 })).toHaveProperty('temperature', 0.4);
+  });
+
+  it('自定义本地 API 使用标准 OpenAI 协议，兼容 /v1 地址且不混入引擎专用参数', () => {
+    expect(normalizeLocalBackend('openai-compatible')).toBe('openai-compatible');
+    expect(localModelsPath('openai-compatible')).toBe('/v1/models');
+    expect(localChatPath('openai-compatible')).toBe('/v1/chat/completions');
+    expect(modelOptionsKey('openai-compatible', 'http://localhost:8080/v1/', 'strata')).toBe(modelOptionsKey('openai-compatible', 'http://127.0.0.1:8080', 'strata'));
+    const body = buildLocalChatBody('openai-compatible', 'qwen3.8-strata', [], { stream: true, think: false, context: 65536, temperature: 0.2 });
+    expect(body).toMatchObject({ stream: true, reasoning_effort: 'none', temperature: 0.2, stream_options: { include_usage: true } });
+    for (const key of ['chat_template_kwargs', 'options', 'top_k', 'repeat_penalty', 'num_ctx', 'max_tokens']) expect(body).not.toHaveProperty(key);
   });
 
   it('keeps the synthetic acceptance independent of the database', () => {

@@ -1,5 +1,5 @@
 import { expect, it, describe } from 'vitest';
-import { gateSources, isJunkSource, materialTerms, normalizeSourceText, scoreSource, describeSourceQuality } from '../ai/sourceQuality';
+import { gateSources, isJunkSource, materialTerms, normalizeSourceText, scoreSource, describeSourceQuality, hasRecentDatedSource, sourcePublishedTime, formatSourceEvidence, type QualitySource } from '../ai/sourceQuality';
 import { buildPublicSearchQuery, gatewayExpectedQuery, normalizePublicQuery, PUBLIC_PRICE_QUERY_QUESTION, PUBLIC_MODEL_QUERY_QUESTION } from '../ai/searchQuery';
 import { validateCloudQueryArgs, validateNativeSearchArgs } from '../ai/security';
 import { pickLocalModel, modelSizeB } from '../ai/localModelPick';
@@ -11,11 +11,47 @@ import { parseEvidenceReference } from '../aiPanelChat';
 import { createModelProfile, contextBudget, LOCAL_CONTEXT_CAP } from '../ai/modelProfile';
 import { classifyCompactionLevel, DEFAULT_COMPACTION_POLICY } from '../ai/contextPolicy';
 
-const source = (title: string, url: string, snippet = '') => ({ title, url, snippet });
+const source = (title: string, url: string, snippet = ''): QualitySource => ({ title, url, snippet });
 
 describe('来源质量闸门', () => {
+  it('同址的行业背景日期不借给 HDI 直接来源，保留有日期的同规格报道', () => {
+    const url='https://example.com/board', publishedDate=new Date().toISOString();
+    const direct=source('HDI-PCB 供需和价格走势',url,'八层板价格');
+    const weak={...source('PCB 行业新闻',url),publishedDate};
+    for (const rows of [[direct,weak],[weak,direct]]) {
+      const {kept}=gateSources(rows,'HDI PCB板');
+      expect(kept).toHaveLength(1);
+      expect(kept[0].weak).toBeFalsy();
+      expect(hasRecentDatedSource(kept)).toBe(false);
+    }
+    const {kept}=gateSources([direct,{...direct,snippet:'',publishedDate}],'HDI PCB板');
+    expect(kept[0]).toMatchObject({publishedDate,snippet:'八层板价格'});
+  });
+  it('保留正规官网和超过八页的证据，读取原日期并按字节预算公平摘录正文', () => {
+    const now = Date.parse('2026-10-12T12:00:00Z');
+    const rows = Array.from({ length: 40 }, (_, i) => ({ ...source('铜生产企业官方网站', `https://example.com/poker-report/${i}`, '铜供需价格依据'), publishedDate: '2026年10月10日', pageContent: `重要事实 ${i} ` + '公开市场详细证据'.repeat(2000) }));
+    const gated = gateSources(rows, '铜');
+    expect(gated.kept).toHaveLength(40);
+    expect(isJunkSource(source('娱乐城官方网站', 'https://casino.example'))).toBe(true);
+    expect(hasRecentDatedSource(gated.kept, now)).toBe(true);
+    expect(sourcePublishedTime('3 days ago', now)).toBe(now - 3 * 86400000);
+    expect(sourcePublishedTime('2小时前', now)).toBe(now - 2 * 3600000);
+    expect(hasRecentDatedSource([{ ...rows[0], publishedDate: '3 days ago' }], now)).toBe(false);
+    expect(hasRecentDatedSource([{ ...rows[0], publishedDate: new Date(sourcePublishedTime('3 days ago', now)).toISOString() }], now)).toBe(true);
+    expect(sourcePublishedTime('100000000000000 days ago', now)).toBeNaN();
+    for (const date of ['最新', '10月', '2026-02-30', '2027-01-01', '2020年10月1日']) expect(hasRecentDatedSource([{ ...rows[0], publishedDate: date }], now)).toBe(false);
+    expect(sourcePublishedTime('2026年10月10日', now)).toBe(Date.parse('2026-10-10'));
+    expect(sourcePublishedTime('2026年10月', now)).toBe(Date.parse('2026-10-01'));
+    const context = formatSourceEvidence(gated.kept);
+    expect(context.sources).toHaveLength(40);
+    expect(context.text).toContain('https://example.com/poker-report/39');
+    expect(context.text).toContain('重要事实 39');
+    expect(context.text).not.toContain('\uFFFD');
+    expect(new TextEncoder().encode(context.text).length).toBeLessThanOrEqual(96000);
+    expect(context.text).toContain('未读全文');
+  });
   it('硬剔除赌博/站群站点', () => {
-    const junk = source('乐鱼·体育官方网站- 领先的数字体育与娱乐技术平台', 'https://leyu-network.com.cn/', '欢迎访问乐鱼·体育官方网站');
+    const junk = source('示例体育官方网站- 领先的数字体育与娱乐技术平台', 'https://casino.invalid/', '欢迎访问示例体育官方网站');
     expect(isJunkSource(junk)).toBe(true);
     const result = gateSources([junk, source('27寸 LCD OC面板 报价', 'https://example.com/a', '27寸 LCD OC 面板价格')], '27寸 LCD OC面板');
     expect(result.dropped).toHaveLength(1);
@@ -40,12 +76,34 @@ describe('来源质量闸门', () => {
     expect(scoreSource(related, materialTerms('27寸 LCD OC面板'))).toBeGreaterThan(scoreSource(unrelated, materialTerms('27寸 LCD OC面板')));
   });
 
+  it('只命中一个规格词的来源仍是背景材料', () => {
+    const result = gateSources([source('27寸面板新闻', 'https://a.com', '显示器行业动态')], '27寸 LCD OC面板');
+    expect(result.kept[0].weak).toBe(true);
+    expect(result.weak).toBe(1);
+  });
+
+  it('仅 URL 带规格词不算物料证据', () => {
+    const result = gateSources([source('行业动态', 'https://example.com/27寸-lcd-oc', '通用市场摘要')], '27寸 LCD OC面板');
+    expect(result.kept[0].weak).toBe(true);
+    expect(result.kept[0].relevance).toBe(0);
+  });
+
   it('一条都没命中时保留少量来源并标记弱相关，而不是返回空', () => {
     const result = gateSources([source('招股说明书', 'https://c.com', '本次公开发行股票')], '适配器');
     expect(result.kept).toHaveLength(1);
     expect(result.kept[0].weak).toBe(true);
     expect(result.weak).toBe(1);
     expect(describeSourceQuality(result, ['适配器'])).toContain('弱相关');
+    expect(describeSourceQuality(result, ['适配器'])).toContain('应用未独立打开网页核验');
+  });
+
+  it('搜索服务提取的正文参与物料相关性排序，发布日期缺失仍保持未知', () => {
+    const bodyMatch = { ...source('供应链周报', 'https://a.com', '市场观察与行业动态'), pageContent: '铜现货库存与供需情况' };
+    const unrelated = source('企业年报', 'https://b.com', '公司营收与利润分析');
+    const result = gateSources([unrelated, bodyMatch], '铜');
+    expect(result.kept[0].title).toBe('供应链周报');
+    expect(result.kept[0].publishedDate).toBeUndefined();
+    expect(describeSourceQuality(result)).toContain('未知');
   });
 
   it('没有来源时返回空（上层据此走降级路径）', () => {
@@ -93,6 +151,7 @@ describe('检索关键词重建（审批卡与实际请求必须逐字节一致�
       const native = validateNativeSearchArgs({ material: 'LCD OC面板', category: '直接查询', question });
       expect(native.ok).toBe(true);
     }
+    expect(validateNativeSearchArgs({ material: '显示器BOM', category: '直接查询', question: '公开成本与报价趋势' }).ok).toBe(true);
   });
 
   it('纯函数：同样输入永远同样输出（载荷哈希绑定依赖这一点）', () => {
@@ -171,6 +230,14 @@ describe('洞察的本机内部事实', () => {
     const text = buildInsightLocalContext(many, { maxRows: 3 });
     expect(text).toContain('合计金额 ¥200.00');
     expect(text).toContain('仅列前 3 条');
+  });
+
+  it('缺失报价保持未知，不按零计入采购敞口', () => {
+    const text = buildInsightLocalContext([...rows, { project_code: 'CM32', quantity: 2, unit_cost: null, line_cost: null }]);
+    expect(text).toContain('仅 2/3 条记录有完整单价与数量');
+    expect(text).toContain('已知部分金额 ¥1480.00');
+    expect(text).toContain('单价 待补证据');
+    expect(text).not.toContain('合计金额 ¥1480.00');
   });
 });
 
@@ -272,6 +339,8 @@ describe('上下文预算：水位线必须够得着（否则自动压缩永不�
 
   it('小于上限的模型窗口不被放大', () => {
     expect(createModelProfile('http://x', 'qwen3:4b', 8192).effectiveContext).toBe(8192);
+    expect(createModelProfile('http://127.0.0.1:8080', 'Qwen3.8-27B', 260000, 'llama.cpp').effectiveContext).toBe(260000);
+    expect(contextBudget(260000, 130000).outputReserve).toBe(130000);
   });
 });
 

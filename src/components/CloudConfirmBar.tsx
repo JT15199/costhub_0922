@@ -44,7 +44,7 @@ export default function CloudConfirmBar() {
         <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 700 }}>审批历史（只读）</summary>
         <div style={{ marginTop: 6, display: 'grid', gap: 4 }}>
           {getApprovalHistory(20).map(entry => <div key={entry.eventId} style={{ fontSize: 11, color: 'var(--color-text-secondary,#64748b)' }}>
-            {entry.at} · {entry.material} · {entry.scopeLevel || 'C1'} · <b>{entry.status === 'approved' ? '已批准' : entry.status === 'rejected' ? '本次拒绝' : entry.status === 'ignored_30d' ? '30 天忽略' : entry.status === 'expired' ? '已过期' : '已取消'}</b>
+            {entry.at} · {entry.material} · {entry.scopeLevel || 'C1'} · <b>{entry.status === 'approved' ? '已批准' : entry.status === 'auto_approved' ? '自动放行' : entry.status === 'rejected' ? '本次拒绝' : entry.status === 'ignored_30d' ? '30 天忽略' : entry.status === 'expired' ? '已过期' : '已取消'}</b>
           </div>)}
         </div>
       </details>}

@@ -64,7 +64,7 @@ async function bootstrapSchema(exePath, cwd, timeoutMs = 60000) {
   const deadline = Date.now() + timeoutMs;
   const dbPath = path.join(cwd, DB_NAME);
 
-  // 等到 settings 表出现即视为 bootstrap 完成（schema 由前端 ensureSchema 建）
+  // 前端建表是异步的；等 user_version 写入才能确认 ensureSchema 完成。
   for (;;) {
     if (Date.now() > deadline) {
       kill(child);
@@ -92,9 +92,10 @@ function probeSchema(dbPath) {
     const db = new DatabaseSync(dbPath);
     try {
       const tables = db.prepare("SELECT count(*) AS c FROM sqlite_master WHERE type='table'").get().c;
+      const schemaVersion = db.prepare('PRAGMA user_version').get().user_version;
       const hasSettings = Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='settings'").get());
       const hasProjects = Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='projects'").get());
-      return { ready: hasSettings && hasProjects && tables > 30, tableCount: tables, hasSettings };
+      return { ready: hasSettings && hasProjects && tables > 30 && schemaVersion >= 2, tableCount: tables, hasSettings };
     } finally {
       db.close();
     }

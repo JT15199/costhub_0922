@@ -1,7 +1,8 @@
+import { message } from '../uiFeedback';
 // AI 目标管理卡（v2.3.19 harness 化阶段①，2026-08-18）
 // 用户下达目标 → 后台 autoThink 优先推进（概览注入+结论回写进度）→ 完成/暂停/删除
 import { useEffect, useState } from 'react';
-import { Card, Input, Button, Tag, message, Popconfirm, Space, Select } from 'antd';
+import { Card, Input, Button, Tag, Popconfirm, Space, Select } from 'antd';
 import { PlusOutlined, CheckOutlined, PauseOutlined, PlayCircleOutlined, DeleteOutlined, AimOutlined } from '@ant-design/icons';
 import { getGoals, saveGoal, updateGoalStatus, deleteGoal } from '../db';
 import type { AiGoal } from '../db/goals';

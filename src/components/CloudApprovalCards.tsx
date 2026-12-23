@@ -1,5 +1,6 @@
+import { message } from '../uiFeedback';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Button, Dropdown, Input, message, Tag } from 'antd';
+import { Button, Dropdown, Input, Tag } from 'antd';
 import {
   applySuggestedQuery,
   approvePending,
@@ -35,7 +36,7 @@ export interface CloudApprovalCardProps {
   busy?: boolean;
   searchScope?: boolean;
   onDecision: (approved: boolean, options?: ApprovalDecisionOptions) => void | Promise<void>;
-  onSkipLongTerm?: () => void | Promise<void>;
+  onSkipLongTerm?: () => Promise<boolean>;
   onRequestRevision?: () => void | Promise<void>;
   onModify?: (nextPreviewJson: string) => void | Promise<void>;
   onReviseSearch?: (patch: { material: string; category: string; question: string }) => void | Promise<void>;
@@ -139,6 +140,7 @@ export function CloudApprovalCard({
   const item = liveItem;
   const effectiveMaterial = item?.material ?? material;
   const effectiveCategory = item?.category ?? category;
+  const isC2 = item?.scopeLevel === 'C2' || effectiveCategory === 'C2';
   const effectiveQuestion = item?.question ?? question;
   const effectiveAudit = item?.localAudit ?? localAudit;
   const riskItems = item?.riskItems || [];
@@ -185,6 +187,7 @@ export function CloudApprovalCard({
       else { setActionNote(result.reason || '操作未完成'); message.warning(result.reason || '操作未完成'); }
     } catch (error) {
       setActionNote(String((error as Error)?.message || error));
+      message.error(String((error as Error)?.message || error));
     } finally { setSaving(false); }
   };
 
@@ -278,6 +281,7 @@ export function CloudApprovalCard({
           <span>品类：{effectiveCategory || '—'}</span>
           {effectiveQuestion && <span>问题：{effectiveQuestion}</span>}
         </div>
+        {item?.sourceType === 'background_task' && <p className="ai-approval-card-note">批准只授权这份精确请求；若原任务已结束（例如应用重启），不会恢复旧调用栈，下一轮相同请求会复用授权。</p>}
         {(target || requestId) && <div className="ai-approval-card-meta">
           {target && <span>目标：{target}</span>}
           {requestId && <span>请求：{requestId}</span>}
@@ -405,18 +409,19 @@ export function CloudApprovalCard({
       <section className="ai-approval-section" data-part="action">
         <div className="ai-approval-section-head"><span>④ 你可以怎么做</span></div>
         <p className="ai-approval-card-note">
-          批准=授权这一次发送（同一主题有效期内不再重复询问）。金额、供应商、项目代号这类本地数据在网关层没有出口，只能改用通用名；
-          型号/规格属于公开信息，你可以强制发送，也可以走「公开型号」通道。
+          {isC2
+            ? '批准后，30 分钟内仅对相同的脱敏请求体和目标地址免重复确认；每次发送仍使用单次授权。C2 只允许抽象等级特征，具体型号、规格、金额及业务标识禁止外发。'
+            : '批准=授权这一次发送；记住公开检索主题后，最长 7 天内不再重复询问。选择「30 天内忽略同类」会停止同一物料主题的外发，换问题、渠道或对话也不再申请；本地 BOM 处理可继续。金额、供应商、项目代号禁止外发；公开型号/规格须走「公开型号」通道。'}
         </p>
         <div className="ai-approval-actions">
           <Button size="small" type="primary" disabled={!canApprove || riskLevel === 'hard' || !gatewayAcceptable || deciding || busy || editing || saving} loading={busy && canApprove} onClick={() => void decide(true)}>批准本次发送</Button>
-          {(onSkipLongTerm || pendingId) && <Button size="small" disabled={deciding || busy || editing || saving} onClick={() => void decide(true, { remember: true })}>记住此主题（7 天不再问）</Button>}
+          {!isC2 && (onSkipLongTerm || pendingId) && <Button size="small" disabled={deciding || busy || editing || saving} onClick={() => void decide(true, { remember: true })}>记住此主题（7 天不再问）</Button>}
           {overrideRisk && <Button size="small" danger disabled={deciding || busy || editing || saving} onClick={() => void decide(true, { force: true })}>我知道风险，强制发送</Button>}
           <Button size="small" disabled={deciding || busy || editing || saving} onClick={requestRevision}>退回修改</Button>
           {(onModify || onReviseSearch) ? <Button size="small" disabled={deciding || busy || saving} onClick={() => editing ? setEditing(false) : beginEdit()}>{editing ? '取消修改' : '修改内容'}</Button> : null}
           <Dropdown menu={{ items: [
             { key: 'terminate', label: '拒绝并终止本次', onClick: () => void decide(false) },
-            ...(onSkipLongTerm ? [{ key: 'long-term', label: '30 天内忽略同类', onClick: () => void onSkipLongTerm() }] : []),
+            ...(onSkipLongTerm && !isC2 ? [{ key: 'long-term', label: '30 天内忽略同类', onClick: () => void runAction('已忽略该物料主题 30 天；本地处理可继续', async () => ({ ok: await onSkipLongTerm(), reason: '这条审批已经处理过了' })) }] : []),
           ] }}><Button size="small" type="text" disabled={deciding || busy || editing || saving}>更多</Button></Dropdown>
         </div>
       </section>
@@ -479,7 +484,7 @@ export default function CloudApprovalCards({ excludeId, sessionId, runId, showAl
       busy={busy === item.id}
       onDecision={(approved, options) => decide(item, approved, options)}
       onModify={(item.scopeLevel === 'C1_PUBLIC_CONTEXT' || item.scopeLevel === 'C1_NATIVE_SEARCH') ? next => { void updatePendingConfirmPreview(item.id, next); } : undefined}
-      onSkipLongTerm={() => { void skipPending(item.id, { longTerm: true }); }}
+      onSkipLongTerm={item.scopeLevel === 'C2' ? undefined : () => skipPending(item.id, { longTerm: true })}
     />)}
   </section>;
 }

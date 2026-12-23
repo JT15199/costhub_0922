@@ -2,7 +2,7 @@ import { WebSocket } from 'ws';
 
 const port = Number(process.argv[2] || 9244);
 const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-const target = targets.find(item => item.type === 'page');
+const target = targets.find(item => item.type === 'page' && !item.url?.startsWith('devtools://'));
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
 ws.on('message', raw => {

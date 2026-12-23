@@ -1,3 +1,4 @@
+import { formatMoney } from './formatMoney';
 // 项目 AI 体检（v2.3.19）：规则驱动的健康检查，嵌入项目管理页顶部
 // 覆盖：BOM 完整性 / 目标超支 / 成本快照异动 / 同品类模块报价价差
 // 纯规则保证稳定可用（不依赖模型）；本地 AI 小结为可选增强（见 Projects.tsx）
@@ -61,8 +62,8 @@ export function computeProjectHealth(ctx: HealthContext): HealthIssue[] {
       issues.push({
         level: 'danger',
         type: 'target_over',
-        title: `${t.domain} 超目标 ¥${(actual - t.target_cost).toFixed(2)}`,
-        detail: `目标 ¥${t.target_cost.toFixed(2)}，实际 ¥${actual.toFixed(2)}，达成率 ${rate}%`,
+        title: `${t.domain} 超目标 ¥${formatMoney((actual - t.target_cost))}`,
+        detail: `目标 ¥${formatMoney(t.target_cost)}，实际 ¥${formatMoney(actual)}，达成率 ${rate}%`,
         actionTab: 'analysis',
       });
     }
@@ -80,7 +81,7 @@ export function computeProjectHealth(ctx: HealthContext): HealthIssue[] {
           level: pct > 0 ? 'warn' : 'info',
           type: 'snapshot_change',
           title: `BOM 成本 ${pct > 0 ? '上涨' : '下降'} ${Math.abs(pct).toFixed(1)}%`,
-          detail: `¥${oldCost.toFixed(2)} → ¥${newCost.toFixed(2)}${sorted[0].change_reason ? '（' + sorted[0].change_reason + '）' : ''}`,
+          detail: `¥${formatMoney(oldCost)} → ¥${formatMoney(newCost)}${sorted[0].change_reason ? '（' + sorted[0].change_reason + '）' : ''}`,
           actionTab: 'snapshots',
         });
       }
@@ -105,7 +106,7 @@ export function computeProjectHealth(ctx: HealthContext): HealthIssue[] {
           if (peerCost === null) continue;
           const diff = row.cost - peerCost;
           if (diff >= GAP_MIN_ABS && diff / peerCost >= GAP_MIN_PCT) {
-            gaps.push(`「${row.name}」比 ${peer.code} 贵 ¥${diff.toFixed(2)}（${peerCost.toFixed(2)} → ${row.cost.toFixed(2)}）`);
+            gaps.push(`「${row.name}」比 ${peer.code} 贵 ¥${formatMoney(diff)}（${formatMoney(peerCost)} → ${formatMoney(row.cost)}）`);
           }
         }
       }

@@ -48,6 +48,12 @@ describe('Privacy Router Phase 6', () => {
     expect(result).toMatchObject({ classification: 'unknown', candidateRoute: 'local', cloudSafe: false, reasonCode: 'classifier_confidentiality_signal' });
   });
 
+  it('does not hard-classify generic BOM/cost/quote terms as local data', () => {
+    const metadata = [{ sourceType: 'public_market_data', sensitivity: 'public' as const, cloudSafe: true, priority: 'normal' as const, sourceIds: ['public-topic'], verified: true }];
+    expect(evaluatePrivacy({ text: '公开市场BOM成本与报价趋势', sourceTypes: ['public_market_data'], metadata, classifier: reviewedPublicClassifier })).toMatchObject({ classification: 'public', cloudSafe: true, regexMatches: [] });
+    expect(evaluatePrivacy({ text: 'supplier_name: Example Supplier', sourceTypes: ['public_market_data'], metadata })).toMatchObject({ classification: 'sensitive', cloudSafe: false, reasonCode: 'regex_guard' });
+  });
+
   it('returns stable merged ranges for repeated unicode text and never produces HTML', () => {
     const text = '😀 报价 420元\n报价 420元 <script>alert(1)</script>';
     const ranges = findSensitiveRanges(text);

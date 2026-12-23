@@ -5,6 +5,7 @@ import { WebSocket } from 'ws';
 const port = Number(process.argv[2] || 9244);
 const fixtureDir = path.resolve(process.argv[3] || 'artifacts/agent-upgrade/20260911-final11-e01-upload');
 const requestedModel = process.argv[4] || '';
+const allowFixtureWrite = process.env.COSTHUB_ALLOW_FIXTURE_WRITE === '1';
 const output = path.join(fixtureDir, 'cdp-upload-run.json');
 const files = [
   path.resolve('tests/agent-upgrade/fixtures/quote-rounds.csv'),
@@ -15,7 +16,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function connect() {
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  const target = targets.find(item => item.type === 'page');
+  const target = targets.find(item => item.type === 'page' && !item.url?.startsWith('devtools://'));
   if (!target?.webSocketDebuggerUrl) throw new Error(`CDP page not found on ${port}`);
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
@@ -86,6 +87,7 @@ const result = {
   files,
   manualIntervention: false,
   confirmationClicks: 0,
+  writeConfirmationEnabled: allowFixtureWrite,
   pollSamples: [],
 };
 
@@ -97,13 +99,6 @@ try {
   console.log('stage beforeLogin');
   result.beforeLogin = await cdp.evaluate(`JSON.stringify({url:location.href, text:(document.body?.innerText || '').slice(0,800)})`);
   console.log('stage login');
-  await waitFor('login inputs', async () => await cdp.evaluate('Boolean(document.querySelector(\'input[type="password"]\'))'), 30000);
-  result.login = JSON.parse(await cdp.evaluate(`JSON.stringify((() => {
-    const inputs = [...document.querySelectorAll('input')];
-    const username = inputs.find(input => input.type !== 'password');
-    const password = inputs.find(input => input.type === 'password');
-    return { ok: Boolean(username && password), inputs: inputs.map(input => ({ type: input.type, placeholder: input.placeholder })) };
-  })())`));
   const typeInto = async (selector, text) => {
     return cdp.evaluate(`(() => {
       const input = document.querySelector(${JSON.stringify(selector)});
@@ -117,12 +112,32 @@ try {
       return { ok: true, value: input.value };
     })()`);
   };
-  console.log(`typedUsername ${JSON.stringify(await typeInto('input:not([type="password"])', 'agent-test'))}`);
-  console.log(`typedPassword ${JSON.stringify(await typeInto('input[type="password"]', 'agent-test-666'))}`);
-  console.log(`typedLogin ${await cdp.evaluate(`JSON.stringify([...document.querySelectorAll('input')].map(input => ({ type: input.type, value: input.value })))` )}`);
-  result.login.clicked = await cdp.evaluate(`(() => { const button = [...document.querySelectorAll('button')].find(item => /登/.test(item.innerText) || item.className.includes('login')); button?.click(); return Boolean(button); })()`);
-  await sleep(1200);
+  await waitFor('login form or authenticated app', async () => await cdp.evaluate(`Boolean(document.querySelector('input[type="password"]') || document.querySelector('button[aria-label="展开 AI 协作窗"]') || document.querySelector('.local-ai-composer'))`), 30000);
+  const loginRequired = await cdp.evaluate(`Boolean(document.querySelector('input[type="password"]'))`);
+  result.login = { ok: true, alreadyAuthenticated: !loginRequired };
+  if (loginRequired) {
+    result.login = JSON.parse(await cdp.evaluate(`JSON.stringify((() => {
+      const inputs = [...document.querySelectorAll('input')];
+      const username = inputs.find(input => input.type !== 'password');
+      const password = inputs.find(input => input.type === 'password');
+      return { ok: Boolean(username && password), inputs: inputs.map(input => ({ type: input.type, placeholder: input.placeholder })) };
+    })())`));
+    console.log(`typedUsername ${JSON.stringify(await typeInto('input:not([type="password"])', 'agent-test'))}`);
+    console.log(`typedPassword ${JSON.stringify(await typeInto('input[type="password"]', 'agent-test-666'))}`);
+    console.log(`typedLogin ${await cdp.evaluate(`JSON.stringify([...document.querySelectorAll('input')].map(input => ({ type: input.type, value: input.value })))` )}`);
+    result.login.clicked = await cdp.evaluate(`(() => { const button = [...document.querySelectorAll('button')].find(item => /登/.test(item.innerText) || item.className.includes('login')); button?.click(); return Boolean(button); })()`);
+    await sleep(1200);
+  }
   console.log(`loginProbe ${await cdp.evaluate(`JSON.stringify({ url: location.href, text: document.body.innerText.slice(0, 1800), inputs: [...document.querySelectorAll('input')].map(input => ({ type: input.type, value: input.value, placeholder: input.placeholder })), buttons: [...document.querySelectorAll('button')].slice(0, 12).map(button => ({ text: button.innerText, cls: String(button.className) })) })` )}`);
+  result.panelSetup = await cdp.evaluate(`(() => {
+    const intro = [...document.querySelectorAll('.ant-modal')].find(node => node.innerText.includes('AI 使用指南'));
+    const introClose = intro?.querySelector('button.ant-modal-close')
+      || [...(intro?.querySelectorAll('button') || [])].find(button => /关\s*闭/.test(button.innerText));
+    introClose?.click();
+    const expand = document.querySelector('button[aria-label="展开 AI 协作窗"]');
+    expand?.click();
+    return { introClosed: Boolean(introClose), panelExpanded: Boolean(expand) };
+  })()`);
   await waitFor('AI composer after login', async () => await cdp.evaluate('Boolean(document.querySelector(\'.local-ai-composer\'))'), 30000);
   console.log('stage afterLogin');
   result.afterLogin = await cdp.evaluate(`JSON.stringify({text:document.body.innerText.slice(0,1200), inputs:[...document.querySelectorAll('input')].map(input => ({type:input.type,placeholder:input.placeholder}))})`);
@@ -183,17 +198,15 @@ try {
   }
 
   console.log('stage send');
-  const prompt = '比较附件的两轮报价，核对变化和不能直接比较的地方，给我一份谈价材料和明细表。先不要写入项目数据库。';
+  const prompt = process.env.COSTHUB_TEST_PROMPT || '比较附件的两轮报价，核对变化和不能直接比较的地方，给我一份谈价材料和明细表。先不要写入项目数据库。';
   result.prompt = prompt;
-  await waitFor('composer input', async () => await cdp.evaluate('Boolean(document.querySelector(\'input[placeholder*=直接说]\'))'));
-  await cdp.evaluate(`(() => { const input = document.querySelector('input[placeholder*="直接说"]'); input?.focus(); return Boolean(input); })()`);
+  await waitFor('composer textarea', async () => await cdp.evaluate('Boolean(document.querySelector(".local-ai-composer textarea"))'));
+  await cdp.evaluate(`(() => { const input = document.querySelector('.local-ai-composer textarea'); input?.focus(); return Boolean(input); })()`);
   await cdp.call('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 2, key: 'a', code: 'KeyA' });
   await cdp.call('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: 2, key: 'a', code: 'KeyA' });
   await cdp.call('Input.insertText', { text: prompt });
   result.send = await cdp.evaluate(`(() => {
-    const input = document.querySelector('input[placeholder*="直接说"]');
-    const buttons = [...(input?.parentElement?.querySelectorAll('button') || [])];
-    const button = buttons.at(-1) || [...document.querySelectorAll('button')].find(item => item.querySelector('svg'));
+    const button = document.querySelector('button[aria-label="发送消息"]');
     button?.click();
     return 'clicked:' + Boolean(button);
   })()`);
@@ -204,22 +217,21 @@ try {
   while (Date.now() < runDeadline) {
     const state = await cdp.evaluate(`(() => {
       const text = document.body.innerText;
-      const input = document.querySelector('input');
       const pendingWrite = document.querySelector('.local-ai-write-confirm');
       const pendingAsk = document.querySelector('.local-ai-ask');
       return JSON.stringify({
         text: text.slice(-2500),
-        streaming: Boolean(document.querySelector('input[placeholder*="执行中"]')),
+        streaming: Boolean(document.querySelector('.local-ai-stop-button')),
         pendingWrite: Boolean(pendingWrite),
         pendingAsk: Boolean(pendingAsk),
         confirm: pendingWrite ? pendingWrite.innerText : '',
-        inputPlaceholder: input?.placeholder || '',
+        inputPlaceholder: document.querySelector('.local-ai-composer textarea')?.placeholder || '',
       });
     })()`);
     const parsed = JSON.parse(state);
     result.pollSamples.push({ at: new Date().toISOString(), ...parsed });
     if (parsed.streaming) seenStreaming = true;
-    if (parsed.pendingWrite && /执行写入/.test(parsed.confirm)) {
+    if (allowFixtureWrite && parsed.pendingWrite && /执行写入/.test(parsed.confirm)) {
       const clicked = await cdp.evaluate(`(() => {
         const root = document.querySelector('.local-ai-write-confirm');
         const button = [...(root?.querySelectorAll('button') || [])].find(item => item.innerText.includes('执行写入'));
@@ -234,7 +246,7 @@ try {
     }
     await sleep(4000);
   }
-  result.finalUi = await cdp.evaluate(`JSON.stringify({text:document.body.innerText.slice(-12000), streaming:Boolean(document.querySelector('input[placeholder*="执行中"]'))})`);
+  result.finalUi = await cdp.evaluate(`JSON.stringify({text:document.body.innerText.slice(-12000), streaming:Boolean(document.querySelector('.local-ai-stop-button'))})`);
 } finally {
   cdp.close();
 }

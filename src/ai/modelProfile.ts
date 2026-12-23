@@ -149,7 +149,7 @@ export function estimateContextUsage(systemPrompt: unknown, messages: unknown[],
 
 export function contextBudget(contextWindow: number, maxTokens = 3072): ContextBudget {
   const context = Math.max(1024, Math.floor(contextWindow));
-  const outputReserve = maxTokens > 0 ? Math.min(Math.max(1, Math.floor(maxTokens)), Math.floor(context * 0.35)) : Math.min(8192, Math.floor(context * 0.25));
+  const outputReserve = maxTokens > 0 ? Math.min(Math.max(1, Math.floor(maxTokens)), Math.max(1, context - 4096)) : Math.min(8192, Math.floor(context * 0.25));
   const safetyMargin = Math.min(Math.max(256, Math.ceil(context * 0.08)), Math.floor(context * 0.2));
   const inputHard = Math.max(1, context - outputReserve - safetyMargin);
   return { contextWindow: context, outputReserve, safetyMargin, inputHard, inputSoft: Math.floor(inputHard * 0.8), compactTarget: Math.floor(inputHard * 0.6) };
@@ -168,12 +168,12 @@ export function contextBudget(contextWindow: number, maxTokens = 3072): ContextB
  */
 export const LOCAL_CONTEXT_CAP = 32768;
 
-export function createModelProfile(baseUrl: string, model: string, advertisedContext?: number): ModelProfile {
+export function createModelProfile(baseUrl: string, model: string, advertisedContext?: number, backend: LocalBackend = 'ollama'): ModelProfile {
   // qwen3:4b is currently measured at 8192 on the target machine; larger values must be promoted only by a real calibration run.
   // Do not bake this machine's slow-model budget into every installation.
   // An unset output limit is passed through to the local backend.
   const advertised = Number.isFinite(advertisedContext) && Number(advertisedContext) >= 1024 ? Math.floor(Number(advertisedContext)) : 8192;
-  const effectiveContext = Math.min(advertised, LOCAL_CONTEXT_CAP);
+  const effectiveContext = backend !== 'ollama' ? advertised : Math.min(advertised, LOCAL_CONTEXT_CAP);
   return { baseUrl: baseUrl.replace(/\/$/, ''), model, advertisedContext, effectiveContext, maxTokens: 0, confidence: 'uncalibrated', checkedAt: Date.now() };
 }
 

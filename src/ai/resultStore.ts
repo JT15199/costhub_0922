@@ -126,12 +126,17 @@ export function createResultStore(execution: PiExecutionContext): ResultStore {
       if (!saved.ok) throw new Error(`结果 ${stored.id} 不可读取：${errorText(saved.error)}`);
       const lines = saved.value.split(/\r?\n/);
       const limit = Math.min(200, Math.max(1, Math.floor(request.limit || 40)));
+      const offset = Math.max(0, Math.floor(request.offset || 0));
       if (request.query) {
         const query = String(request.query).toLocaleLowerCase();
-        const matches = lines.map((text, line) => ({ line: line + 1, text })).filter(item => item.text.toLocaleLowerCase().includes(query)).slice(0, limit);
-        return { result: stored, returnedLines: matches.length, totalLines: lines.length, nextOffset: null, matches };
+        const matches: { line: number; text: string }[] = [];
+        for (let line = offset; line < lines.length; line++) {
+          if (lines[line].toLocaleLowerCase().includes(query)) matches.push({ line: line + 1, text: lines[line] });
+          if (matches.length > limit) break;
+        }
+        const page = matches.slice(0, limit);
+        return { result: stored, offset, returnedLines: page.length, totalLines: lines.length, nextOffset: matches.length > limit ? page[page.length - 1].line : null, matches: page };
       }
-      const offset = Math.max(0, Math.floor(request.offset || 0));
       const page = lines.slice(offset, offset + limit);
       return { result: stored, offset, returnedLines: page.length, totalLines: lines.length, nextOffset: offset + page.length < lines.length ? offset + page.length : null, lines: page };
     },

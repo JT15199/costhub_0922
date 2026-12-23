@@ -15,4 +15,18 @@ describe('C2 脱敏抽象请求', () => {
     expect(sanitizeC2Payload({ ...result.payload, features: { raw_model: 'high' } }).ok).toBe(false);
     expect(sanitizeC2Payload({ ...result.payload, domain: '项目 M270' }).ok).toBe(false);
   });
+
+  it('允许经审批的通用成本/BOM/报价问题，但仍拒绝具体项目标识', () => {
+    const generic = sanitizeC2Payload({
+      domain: '显示器产品',
+      features: { refresh_band: 'high' },
+      question: '公开BOM成本与报价趋势',
+    });
+    expect(generic.ok).toBe(true);
+    expect(sanitizeC2Payload({
+      domain: '显示器产品',
+      features: { refresh_band: 'high' },
+      question: 'project_code=M270',
+    }).ok).toBe(false);
+  });
 });

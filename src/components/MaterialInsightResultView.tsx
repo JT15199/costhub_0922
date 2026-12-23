@@ -1,16 +1,16 @@
-import { Collapse, Tag, Tooltip, message } from 'antd';
+import { message } from '../uiFeedback';
+import { hasRecentDatedSource } from '../ai/sourceQuality';
+import { Collapse, Tag, Tooltip } from 'antd';
 import { AlertOutlined, ArrowDownOutlined, ArrowUpOutlined, CheckCircleOutlined, ClockCircleOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import ReactECharts from 'echarts-for-react/esm/core';
+import ReactECharts from './InteractiveChart';
 import echarts from '../echartsSetup';
 import {
   buildDecompositionContributionData,
   buildDirectTrendChartData,
   buildInsightHistoryChartData,
-  buildSimulatedTrendChartData,
   getMaterialInsightResult,
   safeHttpUrl,
-  shouldUseSimulatedTrend,
   type DecompositionContribution,
   type MaterialInsightResult,
 } from '../materialInsight';
@@ -23,6 +23,7 @@ interface Props {
   nodes?: any[];
   subjectKind?: 'direct' | 'decomposition';
   sources?: any[];
+  skillName?: string;
   onSelectNode?: (id: number) => void;
 }
 
@@ -82,7 +83,7 @@ function directOption(data: Exclude<ReturnType<typeof buildDirectTrendChartData>
   };
   if (data.kind === 'range') {
     return {
-      animationDuration: 180, grid: { left: 42, right: 18, top: 28, bottom: 32 }, tooltip: { trigger: 'axis', formatter: tooltip }, legend: { top: 0, textStyle: { color: '#64748B', fontSize: 11 } },
+      animation: false, grid: { left: 42, right: 18, top: 28, bottom: 32 }, tooltip: { trigger: 'axis', formatter: tooltip }, legend: { top: 0, textStyle: { color: '#64748B', fontSize: 11 } },
       xAxis: { type: 'category', data: categories, axisLabel: { color: '#64748B', fontSize: 10 } }, yAxis: { type: 'value', axisLabel: { color: '#64748B', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#E2E8F0' } } },
       series: [
         { name: '高点', type: 'line', data: points.map(point => point.min), stack: 'range', symbol: 'none', lineStyle: { opacity: 0 }, areaStyle: { opacity: 0 }, emphasis: { disabled: true } },
@@ -92,30 +93,15 @@ function directOption(data: Exclude<ReturnType<typeof buildDirectTrendChartData>
     };
   }
   return {
-    animationDuration: 180, grid: { left: 42, right: 18, top: 20, bottom: 32 }, tooltip: { trigger: 'axis', formatter: tooltip },
+    animation: false, grid: { left: 42, right: 18, top: 20, bottom: 32 }, tooltip: { trigger: 'axis', formatter: tooltip },
     xAxis: { type: 'category', data: categories, axisLabel: { color: '#64748B', fontSize: 10 } }, yAxis: { type: 'value', axisLabel: { color: '#64748B', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#E2E8F0' } } },
     series: [{ name: '价格幅度', type: 'scatter', data: points.map(point => point.value), symbolSize: 10, itemStyle: { color: '#2563EB' } }],
   };
 }
 
-function simulatedOption(points: ReturnType<typeof buildSimulatedTrendChartData>, sourceFallback: number) {
-  return {
-    animationDuration: 180, grid: { left: 42, right: 18, top: 30, bottom: 34 },
-    legend: { top: 0, textStyle: { color: '#64748B', fontSize: 10 } },
-    tooltip: { trigger: 'axis', formatter: (params: any) => { const point = points[params?.[0]?.dataIndex ?? 0]; return point ? `${compactTime(point.time)}<br/>AI 模拟趋势：${numberText(point.value, 1)}<br/>方向：${point.direction}<br/>置信度：${point.confidence}<br/>来源：${point.sourceCount || sourceFallback} 条<br/>结论：${shortText(point.summary || '本次未形成结论')}<br/><span style="color:#64748B">非实际市场价格</span>` : ''; } },
-    xAxis: { type: 'category', data: points.map(point => compactTime(point.time)), axisLabel: { color: '#64748B', fontSize: 10 } },
-    yAxis: { type: 'value', axisLabel: { color: '#64748B' }, splitLine: { lineStyle: { color: '#E2E8F0' } } },
-    series: [
-      { name: '置信区间（非实际价格）', type: 'line', data: points.map(point => point.low), stack: 'band', symbol: 'none', lineStyle: { opacity: 0 }, areaStyle: { opacity: 0 }, emphasis: { disabled: true } },
-      { name: 'AI 模拟趋势（基准=100）', type: 'line', data: points.map(point => point.high - point.low), stack: 'band', symbol: 'none', lineStyle: { opacity: 0 }, areaStyle: { color: '#93C5FD', opacity: 0.2 } },
-      { name: 'AI 模拟趋势（非实际市场价格）', type: 'line', data: points.map(point => point.value), smooth: false, symbolSize: 7, lineStyle: { color: '#2563EB', width: 2 }, itemStyle: { color: '#2563EB' } },
-    ],
-  };
-}
-
 function contributionOption(points: DecompositionContribution[]) {
   return {
-    animationDuration: 180, grid: { left: 100, right: 18, top: 12, bottom: 28 },
+    animation: false, grid: { left: 100, right: 18, top: 12, bottom: 28 },
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: (params: any) => { const point = points[params?.[0]?.dataIndex ?? 0]; return point ? `${point.name}<br/>影响：${numberText(point.score)} 个百分点<br/>成本占比：${numberText(point.ratio)}%<br/>${point.asOf ? `时间：${compactTime(point.asOf)}<br/>` : ''}来源：${point.sourceType} · ${point.confidence}置信` : ''; } },
     xAxis: { type: 'value', axisLabel: { color: '#64748B', formatter: '{value}' }, splitLine: { lineStyle: { color: '#E2E8F0' } } },
     yAxis: { type: 'category', data: points.map(point => point.name).reverse(), axisLabel: { color: '#334155', width: 88, overflow: 'truncate' } },
@@ -128,14 +114,19 @@ function InsightTimeline({ points, snapshots, sources, subjectKind }: { points: 
   return <div className="material-result-signal-timeline">{points.slice().reverse().map((point, index) => {
     const row = snapshots.find(snapshot => (point.id != null && Number(snapshot.id) === Number(point.id)) || compactTime(snapshot.query_time || snapshot.asOf) === compactTime(point.time)) || snapshots[snapshots.length - index - 1] || {};
     const item = getMaterialInsightResult(row, subjectKind === 'decomposition' ? 'decompose' : 'direct');
-    const rowSources = sources.filter(source => Number(source.trend_item_id) === Number(row.trend_item_id) && safeHttpUrl(source.source_url));
-    const evidenceSources = rowSources.length ? rowSources : sources;
+    let historicSources: any[] = [];
+    try {
+      const saved = row.raw_search_results ? JSON.parse(String(row.raw_search_results)) : JSON.parse(String(row.result_json || '{}')).search_sources || [];
+      if (Array.isArray(saved)) historicSources = saved.filter(source => safeHttpUrl(source?.url)).map((source, index) => ({ id: `history-${index}`, source_url: source.url, source_title: source.title }));
+    } catch { /* Legacy snapshot without parseable source JSON. */ }
+    const rowSources = sources.filter(source => item.evidenceIds.includes(Number(source.id)) && safeHttpUrl(source.source_url));
+    const evidenceSources = historicSources.length ? historicSources : rowSources;
     return <div className="material-result-signal-event" key={`${point.id || point.time}-${index}`}>
       <span className="material-result-signal-dot" style={{ background: directionColor[point.direction] || '#94A3B8' }} />
       <div className="material-result-signal-event-body">
-        <div className="material-result-signal-event-head"><b>{compactTime(point.time)}</b><Tag color={directionColor[point.direction] || 'default'}>{point.direction}</Tag><Tag>{point.confidence}置信</Tag><span>{rowSources.length} 条可点击依据</span></div>
+        <div className="material-result-signal-event-head"><b>{compactTime(point.time)}</b><Tag color={directionColor[point.direction] || 'default'}>{point.direction}</Tag><Tag>{point.confidence}置信</Tag><span>{evidenceSources.length} 条当次来源</span></div>
         <p>{conclusionSummary(item.headline || point.summary)}</p>
-        <EvidenceLinks ids={item.evidenceIds} sources={sources} fallbackSources={evidenceSources} />
+        <EvidenceLinks ids={item.evidenceIds} sources={rowSources} fallbackSources={evidenceSources} />
         <details><summary>查看本次完整结论</summary><div className="material-result-signal-event-detail"><p>{normalizedText(item.headline) || '本次未形成结论'}</p>{item.dataGaps.length > 0 && <small>数据缺口：{item.dataGaps.slice(0, 3).join('；')}</small>}</div></details>
       </div>
     </div>;
@@ -146,43 +137,72 @@ function Coverage({ coverage }: { coverage: { total: number; completed: number; 
   return <div className="material-result-coverage"><span>子节点综合覆盖率 <b>{Math.round(coverage.rate * 100)}%</b></span><span>已完成 {coverage.completed}/{coverage.total}</span>{coverage.failed > 0 && <span className="is-warning">失败 {coverage.failed}</span>}{coverage.skipped > 0 && <span>跳过 {coverage.skipped}</span>}{coverage.costRate != null && <span>成本覆盖 {Math.round(coverage.costRate * 100)}%</span>}</div>;
 }
 
-export default function MaterialInsightResultView({ snapshot, snapshots = [], nodes = [], subjectKind = 'direct', sources = [], onSelectNode }: Props) {
+export function InsightEvidenceNote({snapshot}:{snapshot:any}) {
+  let data;
+  try { data=typeof snapshot.result_json==='string'?JSON.parse(snapshot.result_json):snapshot.result_json; }
+  catch { return null; }
+  if (!Array.isArray(data?.search_sources)) return null;
+  const saved=data.search_sources.filter((s:any)=>safeHttpUrl(s?.url));
+  const direct=saved.filter((s:any)=>!s.weak);
+  const asOf=Date.parse(data.asOf || snapshot.query_time);
+  const recent=direct.filter((s:any)=>hasRecentDatedSource([s],asOf)).length;
+  const gaps=Array.isArray(data.dataGaps)?data.dataGaps.filter((g:unknown)=>typeof g==='string' && !g.startsWith('缺少可计算') && !g.startsWith('缺少上下行') && !g.includes('证据ID')):[];
+  return <div className="material-result-meta">
+    <span>{Number.isSafeInteger(data.search_rounds) && data.search_rounds>0 ? `检索 ${data.search_rounds} 轮 · `:''}{saved.length} 条来源 · 匹配规格 {direct.length} 条{Number.isFinite(asOf) ? ` · 其中近 3 个月有日期 ${recent} 条` : ''}</span>
+    {(data.confidence || snapshot.confidence_level || data.confidence_level)==='低' && <span>{!direct.length ? '请核对物料通用名和规格' : !recent ? '缺近期直接资料，可对照公司原材走势' : gaps.slice(0,2).join('；') || '请核对同规格实际报价和供需证据'}</span>}
+  </div>;
+}
+
+export default function MaterialInsightResultView({ snapshot, snapshots = [], nodes = [], subjectKind = 'direct', sources = [], skillName, onSelectNode }: Props) {
   const mode = subjectKind === 'decomposition' ? 'decompose' : 'direct';
   const actualSnapshots = snapshots.filter(item => item.source_type !== 'aggregated');
   const chartSnapshots = actualSnapshots.length > 0 ? actualSnapshots : snapshot ? [snapshot] : [];
-  const result = getMaterialInsightResult(snapshot || chartSnapshots[chartSnapshots.length - 1] || {}, mode);
+  const activeSnapshot = snapshot || chartSnapshots[chartSnapshots.length - 1] || {};
+  const result = getMaterialInsightResult(activeSnapshot, mode);
   const directData = buildDirectTrendChartData(chartSnapshots);
   const historyData = buildInsightHistoryChartData(chartSnapshots);
-  const simulatedData = buildSimulatedTrendChartData(chartSnapshots);
   const decompositionData = buildDecompositionContributionData(nodes, snapshots);
   const validSources = sources.filter(source => safeHttpUrl(source.source_url));
-  const latestSources = validSources.filter(source => Number(source.trend_item_id) === Number((snapshot || chartSnapshots[chartSnapshots.length - 1])?.trend_item_id));
-  const conclusionSources = latestSources.length ? latestSources : validSources;
-  const hasSourceGap = validSources.length === 0;
+  const latestSources = validSources.filter(source => Number(source.trend_item_id) === Number(activeSnapshot.trend_item_id));
+  let savedSources: any[] | null = null;
+  try {
+    const data = typeof activeSnapshot.result_json === 'string' ? JSON.parse(activeSnapshot.result_json) : activeSnapshot.result_json;
+    if (Array.isArray(data?.search_sources)) savedSources = data.search_sources.filter((s:any)=>safeHttpUrl(s?.url));
+  } catch { /* Legacy results without source snapshots. */ }
+  const savedUrls = new Set((savedSources || []).map(source => safeHttpUrl(source.url)).filter(Boolean));
+  const conclusionSources = savedSources === null ? (latestSources.length ? latestSources : validSources) : latestSources.filter(source => savedUrls.has(safeHttpUrl(source.source_url)));
+  const knownSourceUrls = new Set(conclusionSources.map(source => safeHttpUrl(source.source_url)));
+  const hasSourceGap = conclusionSources.length === 0;
   const qualityGaps = [...(hasSourceGap ? ['未获取可点击公开来源'] : []), ...result.dataGaps.filter(gap => gap !== '缺少可追溯证据ID')];
   const upstreamDrivers = result.drivers.filter(item => item.direction === '上涨' || !item.direction);
   const downstreamDrivers = result.drivers.filter(item => item.direction === '下降');
   const opportunities = result.opportunities.length ? result.opportunities : [{ label: '机会待补', text: '本次未形成可核验机会，补充来源后再判断。', evidenceIds: [] }];
   const risks = result.risks.length ? result.risks : [{ label: '数据风险', text: '本次未形成可核验风险，当前不应据此做采购决策。', evidenceIds: [] }];
   const actions = result.actions.length ? result.actions : [{ label: '下一步', text: hasSourceGap ? '先补充可点击来源，再重新洞察；未有来源时不输出器件级金额建议。' : '核对项目 BOM 中的关联器件、供应商报价和数量后再确定动作。', evidenceIds: [] }];
-  const validEvidenceCount = result.evidenceIds.filter(id => validSources.some(source => Number(source.id) === Number(id))).length;
+  const citedUrls = new Set([...result.dimensions, ...result.keyEvents].map(item => safeHttpUrl(item?.source_url)).filter(Boolean));
+  const boundEvidenceIds = result.evidenceIds.filter(id => validSources.some(source => Number(source.id) === Number(id) && citedUrls.has(safeHttpUrl(source.source_url))));
+  const validEvidenceCount = boundEvidenceIds.length;
   const coverage = decompositionData.coverage;
 
   return <section className="material-structured-result" aria-label="结构化物料洞察结果">
     <div className="material-structured-headline">
       <div className="material-result-conclusion-head"><span className="eyebrow">STRUCTURED INSIGHT · 结论摘要</span><h3>{conclusionSummary(result.headline)}</h3>
-        <div className="material-result-meta"><Tag color={directionColor[result.direction] || 'default'}>{result.direction}</Tag><Tag>{result.confidence}置信</Tag><span><ClockCircleOutlined /> {compactTime(result.asOf)}</span><span>{validSources.length} 条可点击来源</span></div>
-        <EvidenceLinks ids={result.evidenceIds} sources={sources} fallbackSources={conclusionSources} />
+        <div className="material-result-meta"><Tag color={directionColor[result.direction] || 'default'}>{result.direction}</Tag><Tag>{result.confidence}置信</Tag>{snapshot?.source_type === 'followup_update' && <Tag color="blue">追问更新</Tag>}{skillName && <span>分析框架：{skillName}</span>}<span><ClockCircleOutlined /> {compactTime(result.asOf)}</span><span>{conclusionSources.length} 条可点击来源</span></div>
+        <InsightEvidenceNote snapshot={activeSnapshot} />
+        <EvidenceLinks ids={boundEvidenceIds} sources={sources} fallbackSources={conclusionSources} />
         <details className="material-result-full-conclusion"><summary>展开完整结论</summary><p>{normalizedText(result.headline) || '本次未形成结论'}</p></details>
       </div>
       <Tooltip title={qualityGaps.length ? qualityGaps.join('；') : '结构化字段完整'}><span className={`material-result-quality ${qualityGaps.length ? 'is-gap' : 'is-ready'}`}>{qualityGaps.length ? '有数据缺口' : '结构化完整'}</span></Tooltip>
     </div>
+    {qualityGaps.length > 0 && <div className="material-result-gap-note" role="note"><AlertOutlined /> 置信度依据与待补证据：{qualityGaps.slice(0, 3).join('；')}</div>}
 
     <div className="material-result-key-numbers">
-      <div><span>价格幅度</span><b>{result.magnitudeMin != null && result.magnitudeMax != null ? `${numberText(result.magnitudeMin)}% ~ ${numberText(result.magnitudeMax)}%` : '待估算'}</b></div>
-      <div><span>证据引用</span><b>{validEvidenceCount || validSources.length || 0} 条</b></div>
+      <div><span>价格幅度</span><b>{result.magnitudeMin != null && result.magnitudeMax != null ? `${numberText(result.magnitudeMin)}% ~ ${numberText(result.magnitudeMax)}%` : '未核实'}</b></div>
+      <div><span>已绑定证据</span><b>{validEvidenceCount} 条</b></div>
       {subjectKind === 'decomposition' ? <div><span>图表节点</span><b>{decompositionData.points.length} 个</b></div> : <div><span>历史快照</span><b>{chartSnapshots.length} 次</b></div>}
     </div>
+
+    {result.dimensions.length > 0 && <div className="material-result-skill-points"><h4>当前分析框架要点</h4><div>{result.dimensions.slice(0, 3).map((item, index) => <article key={`${item.dimension_type || index}-${index}`}><b>{item.dimension_type || `维度 ${index + 1}`}</b><span>{shortText(item.content, 180)}</span><small>证据强度：{item.evidence_strength || '未验证'}{knownSourceUrls.has(safeHttpUrl(item.source_url)) ? <> · <button type="button" onClick={() => void openSource(item.source_url)}>查看来源</button></> : ' · 来源未绑定'}</small></article>)}</div>{result.dimensions.length > 3 && <small>其余 {result.dimensions.length - 3} 个维度见下方 Skill 详情。</small>}</div>}
 
     <div className="material-result-charts">
       {historyData.length > 0 && <div className="material-result-chart-card material-result-timeline-card"><div className="material-result-chart-title"><b>洞察时间轴</b><span>按时间回看方向、置信度与依据</span></div><InsightTimeline points={historyData} snapshots={chartSnapshots} sources={sources} subjectKind={subjectKind} /></div>}
@@ -190,7 +210,6 @@ export default function MaterialInsightResultView({ snapshot, snapshots = [], no
       {subjectKind === 'direct' && directData.kind === 'points' && <div className="material-result-chart-card"><div className="material-result-chart-title"><b>价格/幅度趋势</b><span>真实数值点：{directData.points.length} 个</span></div><ReactECharts echarts={echarts} option={directOption(directData)} style={{ height: 180 }} /></div>}
       {subjectKind === 'direct' && directData.kind === 'single' && <div className="material-result-single-signal"><b>当前价格/幅度记录</b><span>{numberText(directData.point.value)}% · {compactTime(directData.point.time)} · 只有 1 个真实数值点，暂不绘制空白趋势图。</span></div>}
       {subjectKind === 'direct' && directData.kind === 'insufficient' && <div className="material-result-data-gap"><AlertOutlined /> 暂无真实价格/幅度数值；保留洞察时间轴，不绘制空白价格图。</div>}
-      {subjectKind === 'direct' && shouldUseSimulatedTrend(directData) && simulatedData.length >= 2 && <div className="material-result-chart-card"><div className="material-result-chart-title"><b>AI 模拟趋势</b><span>基准=100 · 仅辅助观察，不代表实际市场价格</span></div><ReactECharts echarts={echarts} option={simulatedOption(simulatedData, validSources.length)} style={{ height: 180 }} /></div>}
       {subjectKind === 'decomposition' && decompositionData.kind !== 'insufficient' && <div className="material-result-chart-card"><div className="material-result-chart-title"><b>节点贡献与方向影响</b><span>按成本占比加权</span></div><ReactECharts echarts={echarts} option={contributionOption(decompositionData.points)} style={{ height: Math.max(190, decompositionData.points.length * 30 + 58) }} onEvents={{ click: (event: any) => { const point = decompositionData.points.slice().reverse()[event?.dataIndex ?? -1]; if (point && onSelectNode) onSelectNode(point.nodeId); } }} /></div>}
       {subjectKind === 'decomposition' && decompositionData.kind === 'insufficient' && <div className="material-result-chart-empty"><AlertOutlined /> 数据不足：{decompositionData.reason}，不绘制贡献图。</div>}
     </div>
@@ -203,7 +222,7 @@ export default function MaterialInsightResultView({ snapshot, snapshots = [], no
 
     <div className="material-result-project-impact"><h4>项目影响</h4>{result.projectImpacts.length > 0 ? result.projectImpacts.map((item, index) => <div key={`${item.projectId || item.projectName}-${index}`}><b>{item.projectName || `项目 #${item.projectId}`}</b><span>{item.value == null ? '待计算' : `${numberText(item.value)}${item.unit}`}</span><small>{item.baseline == null ? '基线待补' : `基线 ${numberText(item.baseline)}`} · {item.target == null ? '目标待补' : `目标 ${numberText(item.target)}`}</small></div>) : <div><b>项目级估算待补</b><span>暂不计算</span><small>{hasSourceGap ? '缺少可核验来源' : '请先把物料关联到项目 BOM，提供单价与数量后估算影响。'}</small></div>}</div>
 
-    <div className="material-result-evidence-compact"><div><b>来源与数据质量</b><span>{validSources.length} 条可点击来源 · {validEvidenceCount} 个已绑定证据ID</span></div>{qualityGaps.length > 0 && <p>{qualityGaps.slice(0, 4).join('；')}</p>}{validSources.slice(0, 6).map((source, index) => { const url = safeHttpUrl(source.source_url); let domain = ''; try { domain = new URL(url).hostname; } catch {} return <div className="material-result-source" key={`${source.id || source.source_url || index}`}><div><b>{source.source_title || `来源 ${index + 1}`}</b><small>{domain} · {compactTime(source.created_at || snapshot?.query_time)}</small></div><p>{shortText(source.excerpt || '未提供摘要')}</p><button type="button" onClick={() => void openSource(url)}>打开来源</button></div>; })}</div>
+    <div className="material-result-evidence-compact"><div><b>来源与数据质量</b><span>{conclusionSources.length} 条本次可点击来源 · {validEvidenceCount} 个已绑定证据ID</span></div>{qualityGaps.length > 0 && <p>{qualityGaps.slice(0, 4).join('；')}</p>}{conclusionSources.map((source, index) => { const url = safeHttpUrl(source.source_url); let domain = ''; try { domain = new URL(url).hostname; } catch {} return <div className="material-result-source" key={`${source.id || source.source_url || index}`}><div><b>{source.source_title || `来源 ${index + 1}`}</b><small>{domain} · {compactTime(source.created_at || snapshot?.query_time)}</small></div><p>{shortText(source.excerpt || '未提供摘要')}</p><button type="button" onClick={() => void openSource(url)}>打开来源</button></div>; })}</div>
 
     </> }]} />
     <Collapse ghost items={[{ key: 'raw', label: '展开原始分析文本（调试）', children: <pre className="material-result-raw">{result.rawText || '无原始文本'}</pre> }]} />

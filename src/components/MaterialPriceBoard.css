@@ -1,0 +1,76 @@
+.material-price-digest { padding:14px 18px; border:1px solid var(--color-border); border-radius:14px; background:var(--dashboard-surface,var(--color-surface)); min-width:0; }
+.material-price-digest-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:12px; }
+.material-price-digest-heading > span { display:flex; align-items:center; gap:7px; font-weight:600; }
+.material-price-digest-heading small { color:var(--color-text-secondary); font-size:10px; font-weight:400; }
+.material-price-digest button { border:0; background:transparent; color:var(--color-primary); font:inherit; text-align:left; cursor:pointer; }
+.material-price-digest-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px; margin-top:12px; }
+.material-price-ticker { display:grid; grid-template-columns:minmax(0,1fr) 90px; align-items:center; gap:10px; min-width:0; padding:0; color:var(--color-text-primary)!important; }
+.material-price-ticker > span { min-width:0; }
+.material-price-ticker strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:600; }
+.material-price-ticker small { display:block; margin-top:5px; color:var(--color-text-secondary); font-size:10px; font-weight:400; overflow-wrap:anywhere; }
+.material-price-ticker svg { width:90px; height:32px; color:var(--color-primary); }
+.material-price-digest-empty { display:flex; gap:12px; align-items:center; margin-top:10px; padding:0; font-size:11px!important; }
+.material-moves { margin-top:10px; max-height:132px; overflow:auto; }
+.material-moves button,.material-suggestions > div { display:flex; width:100%; gap:10px; flex-wrap:wrap; align-items:center; padding:9px 0; font-size:12px; line-height:1.6; border-top:1px solid var(--color-border); overflow-wrap:anywhere; }
+.material-moves button > span:first-of-type,.material-suggestions > div > span { flex:1 1 180px; color:var(--color-text-secondary); }
+.material-moves button:hover > span,.material-move-title { color:var(--color-primary); }
+.material-suggestions { padding:12px 14px; margin:12px 0; border:1px solid var(--color-border); border-radius:12px; font-size:13px; }
+.material-suggestions > strong { display:block; margin-bottom:8px; }
+.material-suggestions b { color:var(--color-text-primary); }
+.material-prices-board { color:var(--color-text-primary); container:material-prices / inline-size; }
+.material-prices-header { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:20px; }
+.material-prices-header h2 { margin:8px 0; font-size:25px; font-weight:650; letter-spacing:-.025em; }
+.material-prices-header h2 .anticon { color:var(--color-primary); margin-right:10px; }
+.material-prices-header p,.material-prices-title p { color:var(--color-text-secondary); font-size:12px; margin:6px 0; }
+.material-prices-layout { display:grid; grid-template-columns:230px minmax(0,1fr); gap:20px; }
+.material-prices-list,.material-prices-detail { min-width:0; border:1px solid var(--color-border); background:var(--color-surface); border-radius:14px; padding:18px; }
+.material-prices-list { max-height:660px; overflow:auto; }
+.material-prices-list h3 { margin:0 0 12px; font-size:13px; }
+.material-prices-list h3 small { display:block; color:var(--color-text-secondary); font-size:10px; font-weight:400; margin-top:6px; }
+.material-prices-list > div { display:flex; align-items:center; border-radius:8px; margin-bottom:4px; padding:8px 4px; }
+.material-prices-list > div.is-selected { background:color-mix(in srgb,var(--color-primary) 9%,transparent); }
+.material-prices-list > div > button:first-child { flex:1; min-width:0; padding:0; border:0; background:transparent; text-align:left; color:inherit; cursor:pointer; }
+.material-prices-list strong,.material-prices-list small { display:block; overflow-wrap:anywhere; line-height:1.5; }
+.material-prices-list strong { font-size:12px; font-weight:600; }
+.material-prices-list small { font-size:10px; color:var(--color-text-secondary); margin-top:3px; }
+.material-prices-list .ant-btn { flex:none; color:var(--color-primary); }
+.material-prices-title { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+.material-prices-title h3 { margin:7px 0; font-size:22px; letter-spacing:-.02em; }
+.material-prices-title h3 small { font-size:12px; color:var(--color-text-secondary); font-weight:400; }
+.material-prices-eyebrow { color:var(--color-primary); font-size:11px; }
+.material-prices-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; padding:22px 0; border-bottom:1px solid var(--color-border); }
+.material-prices-metrics span,.material-prices-metrics small { display:block; color:var(--color-text-secondary); font-size:10px; line-height:1.6; }
+.material-prices-metrics strong { display:block; margin:6px 0; font-size:27px; font-weight:600; font-variant-numeric:tabular-nums; letter-spacing:-.025em; }
+.price-up { color:var(--color-error)!important; }.price-down { color:var(--color-success)!important; }
+.material-prices-controls { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin:16px 0; }
+.material-prices-controls > div:first-child { display:flex; gap:4px; }
+.material-prices-controls button { padding:5px 9px; border:0; border-radius:6px; background:transparent; color:var(--color-text-secondary); font:inherit; font-size:11px; cursor:pointer; }
+.material-prices-controls button[aria-pressed=true] { color:var(--color-primary); background:color-mix(in srgb,var(--color-primary) 9%,transparent); }
+.material-prices-controls .ant-select { max-width:100%; min-width:0; }
+.material-prices-note { font-size:11px; line-height:1.7; color:var(--color-text-secondary); overflow-wrap:anywhere; }
+.material-prices-import-history { margin-top:18px; }.material-prices-import-history summary { cursor:pointer; font-size:12px; color:var(--color-text-secondary); padding:10px 0; }
+.material-project-links { margin-top:24px; padding-top:20px; border-top:1px solid var(--color-border); min-width:0; }
+.material-project-links-heading,.material-project-link-title,.material-project-link-effect { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.material-project-links h4 { margin:0; font-size:14px; font-weight:600; }.material-project-links h4 .anticon { margin-right:8px; color:var(--color-primary); }
+.material-project-links p { font-size:11px; line-height:1.7; color:var(--color-text-secondary); margin:8px 0; overflow-wrap:anywhere; }
+.material-project-link-list { margin-top:12px; }.material-project-link-list article { padding:16px 0; border-bottom:1px solid var(--color-border); }.material-project-link-list article:last-child { border-bottom:0; padding-bottom:0; }
+.material-project-link-title > div { min-width:0; }.material-project-link-title strong { font-size:13px; overflow-wrap:anywhere; }.material-project-link-title small { display:block; font-size:11px; color:var(--color-text-secondary); margin-top:5px; overflow-wrap:anywhere; }
+.material-project-link-title > span { font-size:11px; color:var(--color-primary); }.material-project-link-title .needs-review { color:var(--color-warning); }
+.material-project-link-effect { margin-top:12px; align-items:center; }.material-project-link-effect b { font-size:17px; font-weight:600; font-variant-numeric:tabular-nums; }.material-project-link-effect span { font-size:11px; color:var(--color-text-secondary); }
+.material-project-link-list details { font-size:11px; color:var(--color-text-secondary); }.material-project-link-list summary { cursor:pointer; }.material-project-link-actions { display:flex; flex-wrap:wrap; gap:4px; margin-top:8px; }.material-project-link-actions .ant-btn { padding-inline:6px; font-size:11px; }
+.material-project-link-form { display:grid; gap:12px; }.material-project-link-form > label,.material-project-link-inputs > label { display:grid; gap:6px; font-size:12px; min-width:0; }
+.material-project-link-inputs { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr)); gap:12px; }.material-project-link-form .ant-input-number { width:100%; }.material-project-link-form .ant-select { max-width:100%; min-width:0; }.material-project-link-form .ant-btn { white-space:normal; height:auto; min-height:28px; text-align:left; }.material-project-link-form p { margin:0; }
+.material-price-file-line,.material-price-import-footer { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+.material-price-file-line > span,.material-price-import-footer > span { color:var(--color-text-secondary); font-size:12px; }.material-price-import-footer > span { margin-right:auto; }
+.material-price-import-preview { min-width:0; }
+.material-price-preview-heading { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+.material-price-preview-heading strong { font-size:14px; }.material-price-preview-heading .ant-select { flex:1; min-width:min(240px,100%); max-width:100%; }
+.material-price-import-preview .ant-alert { margin-bottom:12px; }
+.material-price-mapping-controls { display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin:14px 0; }
+.material-price-mapping-controls > .ant-select { min-width:150px; }.material-price-mapping-controls label { display:grid; gap:5px; font-size:11px; color:var(--color-text-secondary); min-width:150px; flex:1; }
+.material-price-import-modal .ant-checkbox-wrapper { margin:8px 0; }.material-price-import-modal .ant-input-number { width:100%; }
+.material-price-digest button:focus-visible,.material-prices-board button:focus-visible { outline:2px solid var(--color-primary); outline-offset:3px; }
+@container workbench (max-width:1000px) { .material-price-digest-grid { gap:12px; } }
+@container workbench (max-width:600px) { .material-price-digest-grid { grid-template-columns:1fr; gap:14px; }.material-price-ticker { grid-template-columns:minmax(0,1fr) 80px; }.material-price-ticker svg { width:80px; }.material-price-digest-heading small { display:none; } }
+@container material-prices (max-width:850px) { .material-prices-layout { grid-template-columns:1fr; }.material-prices-list { display:flex; flex-wrap:wrap; gap:8px; max-height:200px; }.material-prices-list h3 { width:100%; }.material-prices-list > div { flex:1; min-width:min(170px,100%); }.material-prices-title { flex-wrap:wrap; } }
+@container material-prices (max-width:500px) { .material-prices-header { flex-wrap:wrap; }.material-prices-metrics { grid-template-columns:1fr; padding:12px 0; gap:12px; }.material-prices-metrics strong { font-size:24px; } }

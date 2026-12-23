@@ -37,8 +37,8 @@ describe('buildRuleBrief — 规则版速览', () => {
   });
   it('有提醒时列出各类待处理事项', () => {
     const t = buildRuleBrief({ ...base, advisorOpen: 2, insightsUnread: 1, todosOpen: 4 });
-    expect(t).toContain('3 类事项值得关注');
-    expect(t).toContain('AI 自主建议 2 条待处理');
+    expect(t).toContain('2 类事项值得关注');
+    expect(t).not.toContain('自主建议');
     expect(t).toContain('报价情报 1 条未读');
     expect(t).toContain('工作待办 4 条未完成');
   });

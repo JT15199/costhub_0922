@@ -1,8 +1,10 @@
+import { message } from '../uiFeedback';
+import { EmojiIcon, replaceEmoji } from '../iconMap';
 // 卖点价值分析面板（v2.3.19，2026-08-18）：上一代已上市不可改，原声×成本 = 下一代产品定义指导
 // 统一流程：选项目 → AI 自动分析主要卖点+对应模块（用户可改）→ 归纳原声 → 模块级价值分析 → AI 给下一代建议
 // 成本：模块级精确不摊；卖点级用声量加权分摊（同模块多卖点时）
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Card, Select, Button, Table, Tag, Input, message, Empty, Popconfirm, Space, Modal, Tooltip } from 'antd';
+import { Card, Select, Button, Table, Tag, Input, Empty, Popconfirm, Space, Modal, Tooltip } from 'antd';
 import { PlusOutlined, ThunderboltOutlined, RobotOutlined, DeleteOutlined, EditOutlined, LinkOutlined, SyncOutlined } from '@ant-design/icons';
 import { getProjects, getProjectBOMs, getAllVoiceItems, getSellingPoints, addSellingPoint, updateSellingPoint, deleteSellingPoint, setSellingPointModules, getSellingPointMaps, setSellingPointVoice, getProjectSpecTemplates, saveProjectSpecTemplate, deleteProjectSpecTemplate, getSetting, getSellingAnalysis } from '../db';
 import { startOllamaStream, logLocalAICall } from '../ollama';
@@ -240,11 +242,11 @@ export default function SellingPointPanel({ product }: { product: string }) {
         <Button className="tappable" icon={<ThunderboltOutlined />} loading={busy} onClick={runAggregate} disabled={!projectId || sellingPoints.length === 0 || voiceCount === 0}>归纳原声（{voiceCount} 条）</Button>
         <Button className="tappable" icon={<RobotOutlined />} loading={busy} onClick={runAiAnalysis} disabled={moduleRows.length === 0}>AI 下一代定义建议</Button>
       </div>
-      {status && <div style={{ fontSize: 11.5, color: '#0A84FF', marginBottom: 8 }}>⏳ {status}</div>}
+      {status && <div style={{ fontSize: 11.5, color: '#0A84FF', marginBottom: 8 }}><EmojiIcon e="⏳" /> {status}</div>}
 
       {projectId && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 11, color: '#64748B' }}>⚙ 规格分类（AI 分析靠齐目标）：</span>
+          <span style={{ fontSize: 11, color: '#64748B' }}><EmojiIcon e="⚙" /> 规格分类（AI 分析靠齐目标）：</span>
           {specs.length === 0 && <span style={{ fontSize: 10.5, color: '#94A3B8' }}>还没有——加几个（如 分辨率/刷新率/色域），AI 智能分析会严格按这些分类生成卖点，原声也归到这些类</span>}
           {specs.map((s: any) => (
             <Tag key={s.id} color="geekblue" style={{ margin: 0, cursor: 'pointer', fontSize: 11 }} onClick={() => setSpecModal({ id: s.id, name: s.spec_name, value: s.spec_value })}>
@@ -262,7 +264,7 @@ export default function SellingPointPanel({ product }: { product: string }) {
           {moduleRows.length > 0 && (
             <div className="pop-in" style={{ marginBottom: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                <span style={{ fontSize: 12, fontWeight: 600, color: '#334155' }}>🧩 模块价值分析（声量 × 成本 × 好评）</span>
+                <span style={{ fontSize: 12, fontWeight: 600, color: '#334155' }}><EmojiIcon e="🧩" /> 模块价值分析（声量 × 成本 × 好评）</span>
                 <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
                   <button className="tappable" onClick={() => setViewMode('chart')} style={{ padding: '2px 10px', borderRadius: 6, fontSize: 11, cursor: 'pointer', border: viewMode === 'chart' ? '1px solid #181713' : '1px solid #E6E4DC', background: viewMode === 'chart' ? '#181713' : '#fff', color: viewMode === 'chart' ? '#fff' : '#5F5D54' }}>图表</button>
                   <button className="tappable" onClick={() => setViewMode('table')} style={{ padding: '2px 10px', borderRadius: 6, fontSize: 11, cursor: 'pointer', border: viewMode === 'table' ? '1px solid #181713' : '1px solid #E6E4DC', background: viewMode === 'table' ? '#181713' : '#fff', color: viewMode === 'table' ? '#fff' : '#5F5D54' }}>表格</button>
@@ -271,9 +273,9 @@ export default function SellingPointPanel({ product }: { product: string }) {
               {viewMode === 'table' && (<Table size="small" dataSource={moduleRows} rowKey="module" pagination={false}
                 columns={[
                   { title: '模块', dataIndex: 'module', render: (v: string) => <b>{v}</b> },
-                  { title: '💰成本', dataIndex: 'cost', width: 80, align: 'right', render: (v: number) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>¥{v.toFixed(0)}</span> },
-                  { title: '🔥声量', dataIndex: 'count', width: 70, align: 'center', render: (v: number) => <b style={{ color: '#0A84FF', fontSize: 14 }}>{v}</b> },
-                  { title: '💬好评率', key: 'q', width: 84, align: 'center', render: (_: any, r: ModuleValueRow) => { const q = Math.round(r.quality * 100); return <Tag color={q >= 60 ? 'green' : q >= 30 ? 'orange' : 'red'}>{q}%</Tag>; } },
+                  { title: replaceEmoji('💰成本'), dataIndex: 'cost', width: 80, align: 'right', render: (v: number) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>¥{v.toFixed(0)}</span> },
+                  { title: replaceEmoji('🔥声量'), dataIndex: 'count', width: 70, align: 'center', render: (v: number) => <b style={{ color: '#0A84FF', fontSize: 14 }}>{v}</b> },
+                  { title: replaceEmoji('💬好评率'), key: 'q', width: 84, align: 'center', render: (_: any, r: ModuleValueRow) => { const q = Math.round(r.quality * 100); return <Tag color={q >= 60 ? 'green' : q >= 30 ? 'orange' : 'red'}>{q}%</Tag>; } },
                   { title: '类型', key: 'kind', width: 122, align: 'center', render: (_: any, r: ModuleValueRow) => <Tag color={MOD_KIND_TAG[r.kind].color}>{MOD_KIND_TAG[r.kind].text}</Tag> },
                   { title: '支撑卖点', key: 'sps', render: (_: any, r: ModuleValueRow) => <span style={{ fontSize: 11, color: '#64748B' }}>{r.sellingPoints.join('、') || '—'}</span> },
                 ]} />)}
@@ -284,7 +286,7 @@ export default function SellingPointPanel({ product }: { product: string }) {
           {/* 最近 AI 分析结论（save_selling_analysis 写回） */}
           {savedAnalysis.length > 0 && (
             <div style={{ marginTop: 10, background: '#F4F3EE', border: '1px solid #E6E4DC', borderRadius: 9, padding: '9px 12px' }}>
-              <div style={{ fontSize: 11.5, fontWeight: 700, color: '#181713', marginBottom: 5 }}>🧠 最近 AI 分析结论 <span style={{ fontWeight: 400, color: '#9A978B', fontSize: 10 }}>（AI 对话里分析后自动记录，不覆盖你编辑的卖点）</span></div>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: '#181713', marginBottom: 5 }}><EmojiIcon e="🧠" /> 最近 AI 分析结论 <span style={{ fontWeight: 400, color: '#9A978B', fontSize: 10 }}>（AI 对话里分析后自动记录，不覆盖你编辑的卖点）</span></div>
               {savedAnalysis.map((a: any, i: number) => (
                 <div key={a.id} style={{ fontSize: 11.5, color: '#5F5D54', lineHeight: 1.65, marginBottom: i < savedAnalysis.length - 1 ? 6 : 0, whiteSpace: 'pre-wrap' }}>
                   <span style={{ color: '#9A978B', fontSize: 10, fontVariantNumeric: 'tabular-nums' }}>{String(a.created_at || '').slice(5, 16)}</span> {a.conclusion}
@@ -296,10 +298,10 @@ export default function SellingPointPanel({ product }: { product: string }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
             <Button className="tappable" size="small" icon={<PlusOutlined />} onClick={() => setEditing({ name: '', description: '', modules: [] })}>手动添加/编辑卖点</Button>
             <span style={{ fontSize: 11, color: '#94A3B8' }}>
-              {moduleRows.filter(x => x.kind === 'cheap_good').length > 0 && <Tag color="green" style={{ marginRight: 4 }}>✅ {moduleRows.filter(x => x.kind === 'cheap_good').length} 好又便宜</Tag>}
-              {moduleRows.filter(x => x.kind === 'waste').length > 0 && <Tag color="red" style={{ marginRight: 4 }}>❌ {moduleRows.filter(x => x.kind === 'waste').length} 花得不值</Tag>}
-              {moduleRows.filter(x => x.kind === 'bad').length > 0 && <Tag color="orange" style={{ marginRight: 4 }}>⚠️ {moduleRows.filter(x => x.kind === 'bad').length} 做得差</Tag>}
-              {moduleRows.filter(x => x.kind === 'good_expensive').length > 0 && <Tag color="blue">💰 {moduleRows.filter(x => x.kind === 'good_expensive').length} 好但贵</Tag>}
+              {moduleRows.filter(x => x.kind === 'cheap_good').length > 0 && <Tag color="green" style={{ marginRight: 4 }}><EmojiIcon e="✅" /> {moduleRows.filter(x => x.kind === 'cheap_good').length} 好又便宜</Tag>}
+              {moduleRows.filter(x => x.kind === 'waste').length > 0 && <Tag color="red" style={{ marginRight: 4 }}><EmojiIcon e="❌" /> {moduleRows.filter(x => x.kind === 'waste').length} 花得不值</Tag>}
+              {moduleRows.filter(x => x.kind === 'bad').length > 0 && <Tag color="orange" style={{ marginRight: 4 }}><EmojiIcon e="⚠️" /> {moduleRows.filter(x => x.kind === 'bad').length} 做得差</Tag>}
+              {moduleRows.filter(x => x.kind === 'good_expensive').length > 0 && <Tag color="blue"><EmojiIcon e="💰" /> {moduleRows.filter(x => x.kind === 'good_expensive').length} 好但贵</Tag>}
             </span>
           </div>
           {sellingPoints.length === 0 ? (
@@ -308,10 +310,10 @@ export default function SellingPointPanel({ product }: { product: string }) {
             <Table size="small" dataSource={rows} rowKey="id" pagination={false} style={{ marginBottom: 10 }}
               columns={[
                 { title: '卖点', dataIndex: 'name', render: (v: string) => <b>{v}</b> },
-                { title: '🔥声量', dataIndex: 'count', width: 70, align: 'center', render: (v: number) => <b style={{ color: '#0A84FF', fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>{v}</b> },
-                { title: '💬好评率', key: 'q', width: 84, align: 'center', render: (_: any, r: SellingPointRow) => { const q = Math.round(r.quality * 100); return <Tag color={q >= 60 ? 'green' : q >= 30 ? 'orange' : 'red'}>{q}%</Tag>; } },
-                { title: '👍/👎', key: 'pn', width: 70, align: 'center', render: (_: any, r: SellingPointRow) => <span style={{ fontSize: 11 }}><span style={{ color: '#10B981' }}>{r.positive}</span>/<span style={{ color: '#DC2626' }}>{r.negative}</span></span> },
-                { title: '💰成本(分摊)', dataIndex: 'cost', width: 96, align: 'right', render: (v: number) => <Tooltip title="声量加权分摊（同模块多卖点时按声量占比分）"><span style={{ fontVariantNumeric: 'tabular-nums' }}>¥{v.toFixed(0)}</span></Tooltip> },
+                { title: replaceEmoji('🔥声量'), dataIndex: 'count', width: 70, align: 'center', render: (v: number) => <b style={{ color: '#0A84FF', fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>{v}</b> },
+                { title: replaceEmoji('💬好评率'), key: 'q', width: 84, align: 'center', render: (_: any, r: SellingPointRow) => { const q = Math.round(r.quality * 100); return <Tag color={q >= 60 ? 'green' : q >= 30 ? 'orange' : 'red'}>{q}%</Tag>; } },
+                { title: replaceEmoji('👍/👎'), key: 'pn', width: 70, align: 'center', render: (_: any, r: SellingPointRow) => <span style={{ fontSize: 11 }}><span style={{ color: '#10B981' }}>{r.positive}</span>/<span style={{ color: '#DC2626' }}>{r.negative}</span></span> },
+                { title: replaceEmoji('💰成本(分摊)'), dataIndex: 'cost', width: 96, align: 'right', render: (v: number) => <Tooltip title="声量加权分摊（同模块多卖点时按声量占比分）"><span style={{ fontVariantNumeric: 'tabular-nums' }}>¥{v.toFixed(0)}</span></Tooltip> },
                 { title: '声量成本比', key: 'ratio', width: 100, align: 'center', render: (_: any, r: SellingPointRow) => {
                   const pct = r.cost > 0 ? Math.min(100, Math.round((r.costRatio / maxRatio) * 100)) : 0;
                   return <Tooltip title="每千元成本带来的声量（越大越划算）"><div style={{ width: 72, margin: '0 auto' }}>
@@ -338,7 +340,7 @@ export default function SellingPointPanel({ product }: { product: string }) {
 
       {aiAnalysis && (
         <div className="pop-in" style={{ marginTop: 8, background: '#FAFBFC', border: '1px solid #EEF1F4', borderRadius: 8, padding: '10px 12px', whiteSpace: 'pre-wrap', fontSize: 12, color: '#334155', lineHeight: 1.7 }}>
-          <div style={{ fontSize: 11, color: '#94A3B8', marginBottom: 4 }}>🤖 AI 下一代产品定义建议（基于上表数据）：</div>
+          <div style={{ fontSize: 11, color: '#94A3B8', marginBottom: 4 }}><EmojiIcon e="🤖" /> AI 下一代产品定义建议（基于上表数据）：</div>
           {aiAnalysis}
         </div>
       )}

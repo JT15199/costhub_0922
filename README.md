@@ -1,73 +1,12 @@
-# React + TypeScript + Vite
+# CostHub
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+CostHub 是面向个人成本管理的 Windows 桌面应用，支持项目与 SKU 核算、供应商报价比对、成本基线、竞品分析、原材趋势与本地 AI 协作。
 
-Currently, two official plugins are available:
+## 开发
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+使用 Node.js 和 npm 在根目录运行 `npm ci`，随后可运行 `npm test` 和 `npm run build`。桌面开发需要 Rust、Tauri 和 WebView2 环境，入口为 `npm run tauri:dev`。原生附件回归用的模拟文件由 `node tests/agent-upgrade/create-fixtures.mjs` 生成。
 
-## React Compiler
+- [前端与业务逻辑](src/) · [桌面端](src-tauri/src/) · [测试](tests/)
+- [使用说明](public/guide.html) · [本地 AI 运行环境](tools/dsh-runtime/) · [便携构建脚本](tools/dsh-runtime/build-portable.mjs)
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
-
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
-
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+便携构建需要另行安装 DSH 依赖和 Office 资源。离线语音识别需要独立的 voice 资源目录。仓库不包含业务库、原稿、用户配置、密钥、模型或安装包。请在本机设置模型服务，首次使用时修改初始登录密码。

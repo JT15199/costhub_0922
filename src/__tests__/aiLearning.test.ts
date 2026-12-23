@@ -64,9 +64,10 @@ describe('偏好上下文生成', () => {
     expect(ctx).toContain('项目成本');
     expect(ctx).toContain('优先覆盖');
   });
-  it('规则文本要求必须遵守', () => {
+  it('反馈偏好不构成写入授权', () => {
     const ctx = buildLearnedRulesContext([{ id: 'a', topic: '通用', preference: '按子类对比成本', source: 'feedback', createdAt: '' }]);
-    expect(ctx).toContain('必须遵守');
+    expect(ctx).toContain('不构成授权');
+    expect(ctx).not.toContain('必须遵守');
     expect(ctx).toContain('按子类对比成本');
   });
 });

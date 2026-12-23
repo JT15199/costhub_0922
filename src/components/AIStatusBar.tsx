@@ -7,9 +7,9 @@ import { EmojiIcon } from '../iconMap';
 
 const STATUS_TEXT: Record<string, { dot: string; color: string; text: string }> = {
   ok: { dot: '#22C55E', color: '#16A34A', text: '本地 AI 已连接' },
-  offline: { dot: '#9CA3AF', color: '#6B7280', text: '本地 AI 未连接（Ollama 离线）' },
+  offline: { dot: '#9CA3AF', color: '#6B7280', text: '本地 AI 服务未连接' },
   'no-model': { dot: '#F59E0B', color: '#D97706', text: '本地 AI 未配置模型' },
-  'model-missing': { dot: '#F59E0B', color: '#D97706', text: '本地 AI 模型未下载' },
+  'model-missing': { dot: '#F59E0B', color: '#D97706', text: '已选模型不可用' },
   error: { dot: '#EF4444', color: '#DC2626', text: '本地 AI 探测失败' },
 };
 
@@ -28,8 +28,9 @@ export default function AIStatusBar({ onNavigate: _onNavigate, compact }: { onNa
     probe();
     const iv = setInterval(probe, 30 * 1000);
     const onTask = (e: Event) => {
-      const d = ((e as CustomEvent).detail || {}) as { task?: string; done?: boolean };
-      if (d.done) {
+      const d = ((e as CustomEvent).detail || {}) as { task?: string; done?: boolean; clear?: boolean };
+      if (d.clear) setTask('');
+      else if (d.done) {
         setLastDone(d.task || '任务');
         setLastAt(new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
         setTask('');
@@ -66,7 +67,7 @@ export default function AIStatusBar({ onNavigate: _onNavigate, compact }: { onNa
             flexShrink: 0,
           }}
         />
-        <b>{s ? s.text : '正在连接本地 AI…'}</b>
+        <b>{s ? (st?.reason === 'offline' ? `${st.backend !== 'ollama' ? '本地 API' : 'Ollama'} 未连接` : s.text) : '正在连接本地 AI…'}</b>
         {st?.connected && <span style={{ fontSize: 11, color: '#94A3B8', fontWeight: 400 }}>{st.model}</span>}
         {!st?.connected && st && <span style={{ fontSize: 11, color: '#94A3B8', fontWeight: 400 }}>点击去配置 →</span>}
       </span>
@@ -85,7 +86,7 @@ export default function AIStatusBar({ onNavigate: _onNavigate, compact }: { onNa
       )}
       <span style={{ flex: 1 }} />
       <span style={{ fontSize: 11, color: '#94A3B8' }}>
-        <EmojiIcon e="🔒" /> 数据只在本机处理
+        <EmojiIcon e="🔒" /> 本地模型在本机 · 云端请求需审批
       </span>
     </div>
   );

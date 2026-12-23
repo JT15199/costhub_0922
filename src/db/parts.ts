@@ -3,6 +3,7 @@
 
 import { getDb, logDataChange } from './core';
 import { recordProjectCostSnapshot } from './projects';
+import { priceDate } from '../priceDate';
 
 
 
@@ -40,18 +41,24 @@ export async function getPartsSpecsMap(partIds: number[]): Promise<Record<number
 }
 
 
-export async function savePart(data: any, autoSnapshot = true, syncReferences = false, source = 'manual') {
+export async function savePart(data: any, autoSnapshot = true, syncReferences = false, source = 'manual', explicitPriceDate = false) {
   const d = await getDb();
+  await d.execute('SAVEPOINT part_save');
+  try {
   if (data.id) {
     const old = await d.select<any[]>('SELECT * FROM parts WHERE id = ?', [data.id]);
-    if (old[0] && Math.abs(old[0].cost - (data.cost || 0)) > 0.0001) {
+    const costChanged = old[0] && Math.abs(old[0].cost - (data.cost || 0)) > 0.0001;
+    let date = priceDate(data.price_date === undefined ? old[0]?.price_date : data.price_date);
+    // 行数据常经展开传入：改价时不能把随行携带的旧日期绑定到新价格。
+    if (!explicitPriceDate && costChanged && date === (old[0]?.price_date || '')) date = '';
+    if (costChanged) {
       await d.execute('INSERT INTO part_price_history (part_id, old_cost, new_cost) VALUES (?, ?, ?)', [data.id, old[0].cost, data.cost || 0]);
     }
-    const affectedProjects = autoSnapshot
+    const affectedProjects = autoSnapshot || syncReferences
       ? await d.select<{ project_id: number }[]>('SELECT DISTINCT project_id FROM project_boms WHERE part_id = ? AND COALESCE(is_deleted, 0) = 0', [data.id])
       : [];
-    await d.execute(`UPDATE parts SET main_category=?, sub_category=?, category=?, name=?, model=?, cost=?, specs=?, projects=?, remark=?, updated_at=datetime('now','localtime') WHERE id=?`,
-      [data.main_category || '硬件类', data.sub_category || '', data.category || '', data.name, data.model, data.cost || 0, data.specs || '', data.projects || '', data.remark || '', data.id]);
+    await d.execute(`UPDATE parts SET main_category=?, sub_category=?, category=?, name=?, model=?, cost=?, specs=?, projects=?, remark=?, price_date=?, updated_at=datetime('now','localtime') WHERE id=?`,
+      [data.main_category || '硬件类', data.sub_category || '', data.category || '', data.name, data.model, data.cost || 0, data.specs || '', data.projects || '', data.remark || '', date, data.id]);
     const oldPart = old[0];
     const nextPart = {
       main_category: data.main_category || '硬件类',
@@ -63,12 +70,14 @@ export async function savePart(data: any, autoSnapshot = true, syncReferences = 
       specs: data.specs || '',
       projects: data.projects || '',
       remark: data.remark || '',
+      price_date: date,
     };
     // 成本仍写入既有 part_price_history，供价格趋势/统计模块使用；
     // 这里不再重复写入 data_change_history，避免一次成本编辑在历史弹窗中出现两条。
     const partFields: Array<[string, string]> = [
       ['main_category', '大类'], ['sub_category', '子类'], ['name', '名称'], ['model', '型号'],
       ['specs', '规格参数'], ['projects', '使用项目'], ['remark', '备注'],
+      ['price_date', '价格依据日期'],
     ];
     for (const [fieldKey, fieldLabel] of partFields) {
       await logDataChange({
@@ -90,17 +99,27 @@ export async function savePart(data: any, autoSnapshot = true, syncReferences = 
         await recordProjectCostSnapshot(p.project_id, 'part_price_changed', `器件「${data.name || ''}」价格/信息变更`);
       }
     }
+    await d.execute('RELEASE part_save');
+    if (syncReferences && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('costhub-project-bom-updated',{detail:{projectIds:affectedProjects.map(p=>p.project_id)}}));
     return data.id;
   } else {
-    const r = await d.execute(`INSERT INTO parts (main_category, sub_category, category, name, model, cost, specs, projects, remark) VALUES (?,?,?,?,?,?,?,?,?)`,
-      [data.main_category || '硬件类', data.sub_category || '', data.category || '', data.name, data.model, data.cost || 0, data.specs || '', data.projects || '', data.remark || '']);
+    const date = priceDate(data.price_date);
+    const r = await d.execute(`INSERT INTO parts (main_category, sub_category, category, name, model, cost, specs, projects, remark, price_date) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      [data.main_category || '硬件类', data.sub_category || '', data.category || '', data.name, data.model, data.cost || 0, data.specs || '', data.projects || '', data.remark || '', date]);
+    await d.execute('RELEASE part_save');
     return r.lastInsertId;
+  }
+  } catch(error) {
+    await d.execute('ROLLBACK TO part_save').catch(()=>undefined);
+    await d.execute('RELEASE part_save').catch(()=>undefined);
+    throw error;
   }
 }
 
 
 export async function deletePart(id: number) {
   const d = await getDb();
+  const affected = await d.select<{project_id:number}[]>('SELECT DISTINCT project_id FROM project_boms WHERE part_id=? AND COALESCE(is_deleted,0)=0',[id]);
   // 先处理引用它的 BOM 行（软删，避免 JOIN 到不存在的 parts 造成错位/报错）
   await d.execute('UPDATE project_boms SET is_deleted = 1 WHERE part_id = ? AND COALESCE(is_deleted, 0) = 0', [id]);
   // 清理供应商数据
@@ -109,32 +128,34 @@ export async function deletePart(id: number) {
   // 清理洞察关联
   await d.execute('DELETE FROM trend_part_mapping WHERE part_id = ?', [id]);
   await d.execute('DELETE FROM parts WHERE id = ?', [id]);
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('costhub-project-bom-updated',{detail:{projectIds:affected.map(p=>p.project_id)}}));
 }
 
 
 export async function getPriceHistory(partId: number) { return (await getDb()).select<any[]>('SELECT * FROM part_price_history WHERE part_id = ? ORDER BY changed_at DESC', [partId]); }
 
 export async function getPartPriceEvidence(partIds: number[] = []) {
-  const ids = [...new Set(partIds.map(Number).filter(Boolean))];
+  const ids = [...new Set(partIds.map(Number).filter(id=>Number.isSafeInteger(id) && id>0))];
   if (!ids.length) return {};
   const d = await getDb();
-  const placeholders = ids.map(() => '?').join(',');
+  const result: Record<number, any> = {};
+  // 每批最多 900 个绑定值，兼容旧 SQLite 的 999 上限，不截断器件或价格证据。
+  for (let offset=0;offset<ids.length;offset+=300) {
+  const batch=ids.slice(offset,offset+300),placeholders=batch.map(()=>'?').join(',');
   const rows = await d.select<any[]>(`SELECT part_id, price, changed_at, source FROM (
     SELECT part_id, price, updated_at AS changed_at, '器件供应商' AS source FROM part_suppliers WHERE part_id IN (${placeholders}) AND COALESCE(is_active,1)=1 AND price>0
     UNION ALL SELECT pb.part_id, CASE WHEN pb.part_cost>0 THEN pb.part_cost ELSE p.cost END AS price, pb.created_at AS changed_at, '项目BOM' AS source FROM project_boms pb LEFT JOIN parts p ON p.id=pb.part_id WHERE pb.part_id IN (${placeholders}) AND COALESCE(pb.is_deleted,0)=0 AND (pb.part_cost>0 OR COALESCE(p.cost,0)>0)
     UNION ALL SELECT part_id, new_price AS price, changed_at, '供应商历史' AS source FROM part_supplier_price_history WHERE part_id IN (${placeholders}) AND new_price>0
-  ) ORDER BY changed_at DESC, price DESC`, [...ids, ...ids, ...ids]);
-  const result: Record<number, any> = {};
+  ) ORDER BY changed_at DESC, price DESC`, [...batch, ...batch, ...batch]);
   rows.forEach(row => {
     const id = Number(row.part_id); const price = Number(row.price) || 0;
     const item = result[id] || { low: price, high: price, latest: price, latestAt: row.changed_at || '', sources: new Set<string>() };
     item.low = Math.min(item.low, price); item.high = Math.max(item.high, price); item.sources.add(row.source || '未知来源');
     result[id] = item;
   });
-  try {
-    const baselineRows = await d.select<any[]>(`SELECT scope_key, value, status, confirmed_at FROM cost_baseline_decisions WHERE baseline_type='material' AND status='confirmed' AND scope_key IN (${ids.map(() => '?').join(',')})`, ids.map(id => `part:${id}`));
-    baselineRows.forEach(row => { const id = Number(String(row.scope_key).replace('part:', '')); const item = result[id] || { low: 0, high: 0, latest: 0, latestAt: '', sourceCount: 0 }; item.baseline = Number(row.value); result[id] = item; });
-  } catch { }
+    const baselineRows = await d.select<any[]>(`SELECT scope_key, value, status, confirmed_at FROM cost_baseline_decisions WHERE baseline_type='material' AND status='confirmed' AND scope_key IN (${placeholders})`, batch.map(id => `part:${id}`));
+    baselineRows.forEach(row => { const id = Number(String(row.scope_key).replace('part:', '')); const item = result[id] || { low: null, high: null, latest: null, latestAt: '', sources: new Set<string>() }; item.baseline = Number(row.value); result[id] = item; });
+  }
   Object.values(result).forEach(item => { item.sourceCount = item.sources.size; delete item.sources; });
   return result;
 }
@@ -208,8 +229,8 @@ export async function updatePartSupplier(data: any) {
   // 价格变动时记录历史（统一写入 part_supplier_price_history，按 part_id+supplier_name 检索）
   if (old[0] && Math.abs(oldPrice - price) > 0.0001) {
     await d.execute(
-      'INSERT INTO part_supplier_price_history (part_id, supplier_name, old_price, new_price, change_reason, changed_at) VALUES (?,?,?,?,?,datetime(\'now\',\'localtime\'))',
-      [data.part_id ?? old[0].part_id, data.supplier_name ?? old[0].supplier_name, oldPrice, price, data.change_reason || '手动更新']
+      'INSERT INTO part_supplier_price_history (supplier_id, part_id, supplier_name, old_price, new_price, change_reason, changed_at) VALUES (?,?,?,?,?,?,datetime(\'now\',\'localtime\'))',
+      [data.id, data.part_id ?? old[0].part_id, data.supplier_name ?? old[0].supplier_name, oldPrice, price, data.change_reason || '手动更新']
     );
     // 供应商报价变动 → 成本变动日志（追溯链起点，含影响项目）
     try {
@@ -265,7 +286,7 @@ export async function updatePartWeightedCost(partId: number) {
 
   if (suppliers.length === 0) {
     // 没有启用的供应商，成本设为0
-    await d.execute('UPDATE parts SET cost = 0, updated_at = datetime(\'now\',\'localtime\') WHERE id = ?', [partId]);
+    await d.execute('UPDATE parts SET price_date = CASE WHEN cost = 0 THEN price_date ELSE \'\' END, cost = 0, updated_at = datetime(\'now\',\'localtime\') WHERE id = ?', [partId]);
     await logPartCostChange(partId, partName, oldCost, 0);
     return;
   }
@@ -276,7 +297,7 @@ export async function updatePartWeightedCost(partId: number) {
   if (totalShare === 0) {
     // 所有供应商份额都是0，取第一个供应商的价格
     const firstPrice = Number(suppliers[0]?.price) || 0;
-    await d.execute('UPDATE parts SET cost = ?, updated_at = datetime(\'now\',\'localtime\') WHERE id = ?', [firstPrice, partId]);
+    await d.execute('UPDATE parts SET price_date = CASE WHEN abs(cost - ?) < 0.0001 THEN price_date ELSE \'\' END, cost = ?, updated_at = datetime(\'now\',\'localtime\') WHERE id = ?', [firstPrice, firstPrice, partId]);
     await logPartCostChange(partId, partName, oldCost, firstPrice);
     return;
   }
@@ -288,7 +309,7 @@ export async function updatePartWeightedCost(partId: number) {
     return sum + (price * share / totalShare);
   }, 0);
 
-  await d.execute('UPDATE parts SET cost = ?, updated_at = datetime(\'now\',\'localtime\') WHERE id = ?', [weightedCost, partId]);
+  await d.execute('UPDATE parts SET price_date = CASE WHEN abs(cost - ?) < 0.0001 THEN price_date ELSE \'\' END, cost = ?, updated_at = datetime(\'now\',\'localtime\') WHERE id = ?', [weightedCost, weightedCost, partId]);
   await logPartCostChange(partId, partName, oldCost, weightedCost);
 }
 

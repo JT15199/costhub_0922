@@ -17,7 +17,6 @@
 //   因此这里用「回调推入队列 / 生成器从队列拉取」的桥接，保证 token 到达即出事件。
 
 import { runPiAgent, type PiRunOptions } from '../piRuntime';
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
 
 import { resolveBudget, type BudgetInput } from './budget';
 import { createAsyncQueue } from './queue';
@@ -27,6 +26,7 @@ import type {
   AgentRequest,
   AgentResult,
   AgentRunOptions,
+  RuntimeStoredMessage,
   RuntimeEvent,
   RuntimeEventPayload,
 } from './contract';
@@ -110,7 +110,7 @@ export async function* runAgentTurn(request: AgentRequest): AsyncGenerator<Runti
   for (const event of preflight.events) emit(event);
 
   const callbacks = buildCallbacks(request.options as Record<string, any>, emit);
-  const piOptions = { ...request.options, ...callbacks } as unknown as PiRunOptions;
+  const piOptions = { ...request.options, gatewayRoute: preflight.route, ...callbacks } as unknown as PiRunOptions;
 
   let outcome: PiRunOutcome | undefined;
   let failure: unknown;
@@ -159,7 +159,7 @@ export async function* runAgentTurn(request: AgentRequest): AsyncGenerator<Runti
     runId,
     finalText: outcome.finalText,
     rounds: outcome.rounds,
-    messages: outcome.messages as AgentMessage[],
+    messages: outcome.messages as RuntimeStoredMessage[],
     workingState: outcome.workingState,
     budget,
     ok: true,

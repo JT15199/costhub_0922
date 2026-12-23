@@ -1,0 +1,81 @@
+- id: sdk-app-startup
+  config:
+    profile: costhub-task1
+- id: deepseek-llm-api-extensions
+  disabled: true
+- id: session-log-deepseek
+  disabled: true
+- id: plugin-package-inventory-deepseek
+  disabled: true
+- id: llm-deepseek
+  disabled: true
+- insert:
+    - id: llm-pi-ai
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+      config:
+        providers:
+          costhub-local:
+            api: openai-completions
+            apiKeyEnv: COSTHUB_DSH_LOCAL_API_KEY
+            baseURL: '__COSTHUB_MODEL_URL__'
+            defaultContextWindow: 32768
+            defaultMaxTokens: 1024
+            models:
+              - id: 'qwen3:4b'
+                name: Qwen3 4B local
+                contextWindow: 32768
+                maxTokens: 1024
+                reasoningEfforts: false
+            retryPolicy:
+              mode: normal
+              maxRetries: 0
+- insert:
+    - id: costhub-readonly-project-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: costhub
+        transport: streamable-http
+        url: !!js '`${process.env.COSTHUB_MCP_URL}`'
+        headers:
+          Authorization: !!js '`Bearer ${process.env.COSTHUB_MCP_TOKEN}`'
+        toolCallTimeoutMs: 5000
+        failOnStartupError: true
+        reconnect:
+          enabled: false
+- insert:
+    - id: costhub-tool-inventory-guard
+      name: '__COSTHUB_TOOL_INVENTORY_GUARD_URL__'
+      inject: [tools]
+      config:
+        expectedTools:
+          - mcp__costhub__get_current_project
+          - mcp__costhub__get_project_context
+          - mcp__costhub__get_bom
+          - mcp__costhub__get_supplier_quote
+          - mcp__costhub__query_history_price
+          - mcp__costhub__compare_supplier_quote
+          - mcp__costhub__calculate_cost_gap
+          - mcp__costhub__get_cost_baseline
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    includeRuntimeContext: false
+    personaPrefix: You are a local CostHub assistant. Use only the listed read-only CostHub tools for business facts. Preserve missing prices as null, do not calculate business amounts yourself, cite returned evidence, and never invent database facts.
+- id: sandbox
+  disabled: true
+- id: sandbox-policy
+  disabled: true
+- id: subprocess
+  disabled: true
+- id: pty
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- id: jobs
+  disabled: true
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true

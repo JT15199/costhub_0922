@@ -1,5 +1,6 @@
+import { message, Alert } from '../uiFeedback';
 import { useState, useEffect } from 'react';
-import { Input, Button, message, Alert } from 'antd';
+import { Input, Button } from 'antd';
 import { UserOutlined, LockOutlined, KeyOutlined, SafetyOutlined, DatabaseOutlined, FileSearchOutlined, CloudOutlined } from '@ant-design/icons';
 import defaultLogo from '../assets/costhub-logo.png';
 
@@ -13,6 +14,7 @@ export default function LoginScreen({ onUnlock, onEnterRestricted }: Props) {
   const [initializing, setInitializing] = useState(true);
   const [initError, setInitError] = useState('');
   const [pwd, setPwd] = useState('');
+  const [fieldErrors,setFieldErrors]=useState({username:'',password:''});
   const [checking, setChecking] = useState(false);
   // 首次使用提示（改过密码后不再显示）
   const [firstUse, setFirstUse] = useState(false);
@@ -38,7 +40,7 @@ export default function LoginScreen({ onUnlock, onEnterRestricted }: Props) {
       setEntering(true);
       const reduced = document.documentElement.dataset.lowfx === 'on'
         || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      if (!reduced) await new Promise(resolve => window.setTimeout(resolve, 680));
+      if (!reduced) await new Promise(resolve => window.setTimeout(resolve, 240));
       onUnlock();
     } else {
       message.warning('用户名或密码不正确，将以受限模式进入（不显示数据）');
@@ -48,8 +50,8 @@ export default function LoginScreen({ onUnlock, onEnterRestricted }: Props) {
 
   const handleSubmit = async () => {
     if (initializing || initError) return;
-    if (!username.trim()) { message.warning('请输入用户名'); return; }
-    if (!pwd.trim()) { message.warning('请输入密码'); return; }
+    const errors={username:username.trim()?'':'请填写登录用户名',password:pwd.trim()?'':'请填写访问密码'};setFieldErrors(errors);
+    if(errors.username || errors.password){document.querySelector<HTMLInputElement>(`[data-testid="login-${errors.username?'username':'password'}"]`)?.focus();return;}
     setChecking(true);
     try {
       const { ensureAuthPassword, verifyPassword, getUsername } = await import('../db');
@@ -94,28 +96,34 @@ export default function LoginScreen({ onUnlock, onEnterRestricted }: Props) {
           <label className="login-field">
             <span className="login-field-label">用户名</span>
             <Input
+              status={fieldErrors.username?'error':undefined}
+              aria-invalid={!!fieldErrors.username}
               size="large"
               prefix={<UserOutlined />}
               placeholder="请输入用户名"
               value={username}
-              onChange={e => setUsername(e.target.value)}
+              onChange={e => {setUsername(e.target.value);setFieldErrors(prior=>({...prior,username:''}));}}
               autoFocus
               autoComplete="username"
               data-testid="login-username"
             />
+            {fieldErrors.username && <small className="costhub-field-help">{fieldErrors.username}</small>}
           </label>
           <label className="login-field">
             <span className="login-field-label">密码</span>
             <Input.Password
+              status={fieldErrors.password?'error':undefined}
+              aria-invalid={!!fieldErrors.password}
               size="large"
               prefix={<LockOutlined />}
               placeholder="请输入访问密码"
               value={pwd}
-              onChange={e => setPwd(e.target.value)}
+              onChange={e => {setPwd(e.target.value);setFieldErrors(prior=>({...prior,password:''}));}}
               onPressEnter={handleSubmit}
               autoComplete="current-password"
               data-testid="login-password"
             />
+            {fieldErrors.password && <small className="costhub-field-help">{fieldErrors.password}</small>}
           </label>
 
           <Button type="primary" size="large" block disabled={!!initError} loading={checking || initializing} className="login-btn" onClick={handleSubmit} data-testid="login-submit">

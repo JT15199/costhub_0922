@@ -11,7 +11,7 @@ export async function analyzeVoiceProduct(product: string, projectId = 0, onProg
   const items = (await getAllVoiceItems(name, projectId)).map((item: any) => String(item.content || '').trim()).filter(Boolean);
   if (!items.length) throw new Error('该项目暂无原声，请先导入');
   const status = await detectOllama();
-  if (!status.connected) throw new Error(status.reason === 'model-missing' ? `本地模型「${model}」未下载` : 'Ollama 未运行');
+  if (!status.connected) throw new Error(status.reason === 'model-missing' ? `本地模型「${model}」未由当前服务提供` : `${status.backend !== 'ollama' ? '本地 API' : 'Ollama'} 未连接`);
   const base = (await getSetting('local_ai_base_url', 'http://localhost:11434')).replace(/\/$/, '');
   const blocks = chunkVoiceItems(items, 3000);
   const promptVersion = 'voice-dimension-v2';

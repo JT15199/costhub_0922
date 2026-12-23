@@ -135,10 +135,10 @@ export async function updateProviderPriorities(providers: any[]) {
 
 
 
-let outboundEnsured = false;
+let outboundDb: Awaited<ReturnType<typeof getDb>> | null = null;
 async function ensureOutboundLogsTable() {
-  if (outboundEnsured) return;
   const d = await getDb();
+  if (outboundDb === d) return;
   try {
     await d.execute(`CREATE TABLE IF NOT EXISTS outbound_request_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -154,15 +154,32 @@ async function ensureOutboundLogsTable() {
   } catch { /* 已存在则忽略 */ }
   try { await d.execute("ALTER TABLE outbound_request_logs ADD COLUMN payload_summary TEXT DEFAULT ''"); } catch { /* 已有 */ }
   try { await d.execute("ALTER TABLE outbound_request_logs ADD COLUMN reviewed INTEGER DEFAULT 0"); } catch { /* 已有 */ }
-  outboundEnsured = true;
+  outboundDb = d;
 }
 
 export async function getOutboundRequestLogs(limit = 100) {
   await ensureOutboundLogsTable();
-  return (await getDb()).select<any[]>('SELECT * FROM outbound_request_logs ORDER BY id DESC LIMIT ?', [limit]);
+  return (await getDb()).select<any[]>(`
+    SELECT 'audit:' || id AS id, created_at AS timestamp, COALESCE(NULLIF(request_url,''),target) AS url,
+      request_method AS method, NULLIF(http_status,0) AS status_code, NULL AS response_time_ms,
+      payload_summary, error_message, status AS audit_status, transport_status,
+      channel, request_id, run_id, 'rust_audit' AS record_source, id AS sort_id
+    FROM ai_egress_audit
+    UNION ALL
+    SELECT 'legacy:' || id, timestamp, url, method, status_code, response_time_ms,
+      payload_summary, error_message, '', '', '', '', '', 'legacy_summary', id
+    FROM outbound_request_logs
+    ORDER BY timestamp DESC, sort_id DESC LIMIT ?`, [limit]);
 }
 
 
+
+export async function getOutboundAuditDetail(id: string) {
+  if (!/^audit:[1-9]\d*$/.test(id)) throw new Error('无效的外发审计记录');
+  const rows = await (await getDb()).select<any[]>('SELECT request_id, run_id, request_url, request_method, request_headers, request_body, response_headers, response_body, response_hash, response_bytes, response_complete, http_status FROM ai_egress_audit WHERE id=?', [Number(id.slice(6))]);
+  if (!rows.length) throw new Error('外发审计记录不存在');
+  return rows[0];
+}
 
 export async function clearOutboundRequestLogs() {
   await (await getDb()).execute('DELETE FROM outbound_request_logs');

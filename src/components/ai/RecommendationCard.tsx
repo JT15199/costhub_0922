@@ -1,3 +1,4 @@
+import { formatMoney } from '../../formatMoney';
 import { useState } from 'react';
 import { Button, Card, Input, InputNumber, Modal, Tag } from 'antd';
 import type { AiRecommendation } from '../../ai/contracts';
@@ -43,7 +44,7 @@ export default function RecommendationCard({
         {r.status && r.status !== 'open' && <Tag style={{ margin: 0 }}>{r.status === 'useful' ? '有用' : r.status === 'not_useful' ? '无用' : r.status === 'adopted' ? '已采纳' : r.status === 'done' ? '已完成' : '已忽略'}</Tag>}
       </div>
       <div style={{ marginTop: 6, color: '#334155', fontSize: 12, lineHeight: 1.6 }}><b>结论：</b>{r.conclusion}</div>
-      {r.expectedImpact && <div style={{ marginTop: 4, color: '#166534', fontSize: 11.5 }}>预计影响：¥{r.expectedImpact.min.toFixed(2)} ~ ¥{r.expectedImpact.max.toFixed(2)}</div>}
+      {r.expectedImpact && <div style={{ marginTop: 4, color: '#166534', fontSize: 11.5 }}>预计影响：¥{formatMoney(r.expectedImpact.min)} ~ ¥{formatMoney(r.expectedImpact.max)}</div>}
       {r.assumptions.length > 0 && <div style={{ marginTop: 4, color: '#64748B', fontSize: 11.5 }}>假设：{r.assumptions.join('；')}</div>}
       {r.risks.length > 0 && <div style={{ marginTop: 4, color: '#92400E', fontSize: 11.5 }}>风险：{r.risks.join('；')}</div>}
       <DataGapCard gaps={r.dataGaps} />

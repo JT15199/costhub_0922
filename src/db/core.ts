@@ -15,7 +15,7 @@ let dbUrl: string | null = null;
 
 
 // 迁移采用 SQLite 原生 user_version，避免再维护一张“迁移表”。新版本如需变更 schema 只递增该值。
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 14;
 
 
 // ====== 数据锁（登录门禁） ======
@@ -163,8 +163,7 @@ async function prepareSchemaUpgrade(d: Database) {
   try {
     const tables = await d.select<any[]>("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1");
     if (tables.length) {
-      target = await invoke<{ name: string; path: string }>('create_backup_target');
-      await d.execute('VACUUM INTO ?', [target.path]);
+      target = await invoke<{ name: string; path: string }>('create_database_backup');
       console.info(`[schema] v${SCHEMA_VERSION} backup=${target.path} started=${startedAt}`);
     }
   } catch (error) {
@@ -174,6 +173,28 @@ async function prepareSchemaUpgrade(d: Database) {
   return { needed: true, backupPath: target?.path || '' };
 }
 
+
+async function upgradeQuoteIdentity(d:Database,backupPath:string) {
+  const row=(await d.select<any[]>("SELECT sql FROM sqlite_master WHERE type='table' AND name='supplier_quote_batches'"))[0];if(!row?.sql)return;
+  const definition=String(row.sql),next=definition.replace(/,\s*UNIQUE\s*\(\s*(?:"project_id"|project_id)\s*,\s*(?:"source_file_hash"|source_file_hash)\s*\)/i,'');
+  if(next===definition)return;
+  if(!backupPath)throw new Error('报价存储升级需要恢复点，自动备份未成功；原报价已保留。请在设置的数据管理中核对备份目录权限后重开。');
+  const create=next.replace(/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"supplier_quote_batches"|supplier_quote_batches)(?=\s*\()/i,'CREATE TABLE supplier_quote_batches_v12');
+  if(create===next)throw new Error('报价表结构不符合已知版本，未修改；请在数据管理中保留备份并核对版本。');
+  const objects=await d.select<any[]>("SELECT sql FROM sqlite_master WHERE tbl_name='supplier_quote_batches' AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type,name");
+  const sequence=Number((await d.select<any[]>("SELECT seq FROM sqlite_sequence WHERE name='supplier_quote_batches'"))[0]?.seq || 0);
+  await d.execute('BEGIN IMMEDIATE');
+  try{
+    await d.execute(create);await d.execute('INSERT INTO supplier_quote_batches_v12 SELECT * FROM supplier_quote_batches');
+    const difference=await d.select<any[]>('SELECT EXISTS(SELECT * FROM supplier_quote_batches EXCEPT SELECT * FROM supplier_quote_batches_v12) OR EXISTS(SELECT * FROM supplier_quote_batches_v12 EXCEPT SELECT * FROM supplier_quote_batches) AS mismatch');
+    const counts=await d.select<any[]>('SELECT (SELECT COUNT(*) FROM supplier_quote_batches) AS old_count,(SELECT COUNT(*) FROM supplier_quote_batches_v12) AS new_count');
+    if(difference[0].mismatch || counts[0].old_count!==counts[0].new_count)throw new Error('报价原记录逐项校验不一致');
+    await d.execute('DROP TABLE supplier_quote_batches');await d.execute('ALTER TABLE supplier_quote_batches_v12 RENAME TO supplier_quote_batches');
+    await d.execute("UPDATE sqlite_sequence SET seq=MAX(seq,?) WHERE name='supplier_quote_batches'",[sequence]);
+    for(const object of objects)await d.execute(object.sql);
+    await d.execute('COMMIT');
+  }catch(error){await d.execute('ROLLBACK').catch(()=>{});throw new Error(`报价存储升级未完成，原记录已回滚保留：${String(error)}`);}
+}
 
 async function ensureSchema(d: Database) {
   const migration = await prepareSchemaUpgrade(d);
@@ -193,7 +214,7 @@ async function ensureSchema(d: Database) {
     `CREATE TABLE IF NOT EXISTS projects (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, project_type TEXT DEFAULT '在研', stage TEXT DEFAULT 'Charter', category TEXT DEFAULT '未分类', tier TEXT DEFAULT '主流级', status TEXT DEFAULT '进行中', screen_size TEXT DEFAULT '', resolution TEXT DEFAULT '', refresh_rate TEXT DEFAULT '', panel_type TEXT DEFAULT '', specs TEXT DEFAULT '', target_price REAL DEFAULT 0, financial_target_cost REAL DEFAULT 0, charter_assumptions TEXT DEFAULT '', reference_project_id INTEGER DEFAULT 0, platform_fee_rate REAL DEFAULT 0, profit_rate REAL DEFAULT 0, image TEXT DEFAULT '', sort_order INTEGER DEFAULT 0, is_deleted INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')))` ,
     `CREATE TABLE IF NOT EXISTS modules (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, name TEXT NOT NULL, module_category TEXT DEFAULT '未分类', description TEXT DEFAULT '', category TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')))`,
     `CREATE TABLE IF NOT EXISTS module_items (id INTEGER PRIMARY KEY AUTOINCREMENT, module_id INTEGER NOT NULL, part_id INTEGER, part_name TEXT NOT NULL, part_model TEXT DEFAULT '', main_category TEXT DEFAULT '硬件类', sub_category TEXT DEFAULT '', cost REAL DEFAULT 0, quantity INTEGER DEFAULT 1, remark TEXT DEFAULT '')`,
-    `CREATE TABLE IF NOT EXISTS project_boms (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, part_id INTEGER NOT NULL, module_name TEXT DEFAULT '', quantity INTEGER DEFAULT 1, cost REAL DEFAULT 0, remark TEXT DEFAULT '', is_reference INTEGER DEFAULT 0, reference_remark TEXT DEFAULT '', is_deleted INTEGER DEFAULT 0, deleted_at TEXT DEFAULT '', deleted_by TEXT DEFAULT '', ref_project_id INTEGER DEFAULT 0, custom_data TEXT DEFAULT '{}')`,
+    `CREATE TABLE IF NOT EXISTS project_boms (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, part_id INTEGER NOT NULL, module_name TEXT DEFAULT '', quantity INTEGER DEFAULT 1, cost REAL DEFAULT 0, remark TEXT DEFAULT '', is_reference INTEGER DEFAULT 0, reference_remark TEXT DEFAULT '', is_deleted INTEGER DEFAULT 0, deleted_at TEXT DEFAULT '', deleted_by TEXT DEFAULT '', ref_project_id INTEGER DEFAULT 0, custom_data TEXT DEFAULT '{}', created_at TEXT DEFAULT (datetime('now','localtime')))`,
     `CREATE TABLE IF NOT EXISTS project_bom_custom_columns (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, field_key TEXT NOT NULL, title TEXT NOT NULL, data_type TEXT NOT NULL DEFAULT 'text', sort_order INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')), UNIQUE(project_id, field_key))`,
     `CREATE TABLE IF NOT EXISTS part_price_history (id INTEGER PRIMARY KEY AUTOINCREMENT, part_id INTEGER NOT NULL, old_cost REAL NOT NULL, new_cost REAL NOT NULL, changed_at TEXT DEFAULT (datetime('now','localtime')))`,
     `CREATE TABLE IF NOT EXISTS competitors (id INTEGER PRIMARY KEY AUTOINCREMENT, brand TEXT NOT NULL, model TEXT NOT NULL, tier TEXT DEFAULT '主流级', category TEXT DEFAULT '未分类', screen_size TEXT DEFAULT '', resolution TEXT DEFAULT '', refresh_rate TEXT DEFAULT '', panel_type TEXT DEFAULT '', specs TEXT DEFAULT '', market_price REAL DEFAULT 0, bom_cost REAL DEFAULT 0, platform_fee_rate REAL DEFAULT 0, remark TEXT DEFAULT '', sort_order INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')))`,
@@ -302,13 +323,24 @@ async function ensureSchema(d: Database) {
     `CREATE TABLE IF NOT EXISTS ai_egress_audit (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       grant_id INTEGER DEFAULT 0,
+      request_id TEXT DEFAULT '',
+      task_id TEXT DEFAULT '',
+      run_id TEXT DEFAULT '',
+      session_id TEXT DEFAULT '',
+      source_type TEXT DEFAULT '',
+      channel TEXT DEFAULT '',
       target TEXT DEFAULT '',
       model TEXT DEFAULT '',
       payload_hash TEXT DEFAULT '',
+      payload_summary TEXT DEFAULT '',
       fields_json TEXT DEFAULT '[]',
+      privacy_status TEXT DEFAULT 'unknown',
+      approval_reason TEXT DEFAULT '',
+      transport_status TEXT DEFAULT 'unknown',
       status TEXT DEFAULT '',
       error_message TEXT DEFAULT '',
-      created_at TEXT DEFAULT (datetime('now','localtime'))
+      created_at TEXT DEFAULT (datetime('now','localtime')),
+      updated_at TEXT DEFAULT (datetime('now','localtime'))
     )`,
     `CREATE TABLE IF NOT EXISTS ai_eval_results (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -328,7 +360,7 @@ async function ensureSchema(d: Database) {
     `CREATE TABLE IF NOT EXISTS project_supplier_price_history (id INTEGER PRIMARY KEY AUTOINCREMENT, supplier_id INTEGER NOT NULL, old_price REAL DEFAULT 0, new_price REAL DEFAULT 0, changed_at TEXT DEFAULT (datetime('now','localtime')), change_reason TEXT DEFAULT '')`,
     `CREATE TABLE IF NOT EXISTS project_spec_baselines (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, version_no INTEGER NOT NULL DEFAULT 1, fingerprint TEXT NOT NULL, spec_json TEXT NOT NULL DEFAULT '{}', changed_fields_json TEXT NOT NULL DEFAULT '[]', source_type TEXT NOT NULL DEFAULT 'quote_import', created_at TEXT DEFAULT (datetime('now','localtime')))`,
     `CREATE TABLE IF NOT EXISTS tender_rounds (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, round_no INTEGER NOT NULL DEFAULT 1, name TEXT NOT NULL DEFAULT '摸底报价', stage TEXT NOT NULL DEFAULT '摸底报价', spec_baseline_id INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT DEFAULT (datetime('now','localtime')))`,
-    `CREATE TABLE IF NOT EXISTS supplier_quote_batches (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, tender_round_id INTEGER NOT NULL, supplier_name TEXT NOT NULL, batch_no INTEGER NOT NULL DEFAULT 1, source_file_name TEXT NOT NULL DEFAULT '', source_file_hash TEXT NOT NULL, quoted_at TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'imported', currency TEXT NOT NULL DEFAULT 'CNY', tax_mode TEXT NOT NULL DEFAULT 'exclusive', pricing_mode TEXT NOT NULL DEFAULT 'one_time', total_amount REAL DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')), UNIQUE(project_id, source_file_hash))`,
+    `CREATE TABLE IF NOT EXISTS supplier_quote_batches (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, tender_round_id INTEGER NOT NULL, supplier_name TEXT NOT NULL, batch_no INTEGER NOT NULL DEFAULT 1, source_file_name TEXT NOT NULL DEFAULT '', source_file_hash TEXT NOT NULL, quoted_at TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'imported', currency TEXT NOT NULL DEFAULT 'CNY', tax_mode TEXT NOT NULL DEFAULT 'exclusive', pricing_mode TEXT NOT NULL DEFAULT 'one_time', total_amount REAL DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')))`,
     `CREATE TABLE IF NOT EXISTS supplier_quote_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id INTEGER NOT NULL, source_row INTEGER NOT NULL, raw_name TEXT NOT NULL DEFAULT '', raw_model TEXT DEFAULT '', raw_specs TEXT DEFAULT '', module_name TEXT DEFAULT '', quantity REAL DEFAULT 1, unit_price REAL DEFAULT 0, line_total REAL DEFAULT 0, remark TEXT DEFAULT '', raw_json TEXT NOT NULL DEFAULT '{}', canonical_key TEXT NOT NULL DEFAULT '', relation_type TEXT NOT NULL DEFAULT 'unmatched', match_confidence REAL DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')))` ,
     `CREATE TABLE IF NOT EXISTS quote_line_matches (id INTEGER PRIMARY KEY AUTOINCREMENT, quote_line_id INTEGER NOT NULL, canonical_part_id INTEGER DEFAULT NULL, relation_type TEXT NOT NULL, confidence REAL DEFAULT 0, spec_diff_json TEXT NOT NULL DEFAULT '{}', source TEXT NOT NULL DEFAULT 'rule', remark TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')))`,
     `CREATE TABLE IF NOT EXISTS project_process_events (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, event_type TEXT NOT NULL, summary TEXT NOT NULL, detail TEXT DEFAULT '', actor TEXT DEFAULT 'local_user', created_at TEXT DEFAULT (datetime('now','localtime')))` ,
@@ -336,8 +368,12 @@ async function ensureSchema(d: Database) {
     `CREATE TABLE IF NOT EXISTS tender_decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL UNIQUE, selected_supplier TEXT DEFAULT '', final_quote REAL DEFAULT 0, status TEXT NOT NULL DEFAULT 'draft', rationale TEXT DEFAULT '', review_summary TEXT DEFAULT '', decided_at TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')), updated_at TEXT DEFAULT (datetime('now','localtime')))` ,
     `CREATE TABLE IF NOT EXISTS cost_change_log (id INTEGER PRIMARY KEY AUTOINCREMENT, change_type TEXT NOT NULL, ref_type TEXT NOT NULL, ref_id INTEGER NOT NULL, ref_name TEXT DEFAULT '', supplier_name TEXT DEFAULT '', old_value REAL DEFAULT 0, new_value REAL DEFAULT 0, change_reason TEXT DEFAULT '', impact_scope TEXT DEFAULT '', changed_at TEXT DEFAULT (datetime('now','localtime')))`,
     `CREATE TABLE IF NOT EXISTS project_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, color TEXT DEFAULT '#3B82F6', sort_order INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')))`,
-    `CREATE TABLE IF NOT EXISTS product_categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, sort_order INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')))`,
+    `CREATE TABLE IF NOT EXISTS product_categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, sort_order INTEGER DEFAULT 0, platform_fee_rate REAL DEFAULT NULL, created_at TEXT DEFAULT (datetime('now','localtime')))`,
     `CREATE TABLE IF NOT EXISTS project_group_members (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, project_id INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS material_price_series (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, spec TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL, currency TEXT NOT NULL, basis TEXT NOT NULL, frequency TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, UNIQUE(name,spec,unit,currency,basis,frequency))`,
+    `CREATE TABLE IF NOT EXISTS material_price_imports (id INTEGER PRIMARY KEY AUTOINCREMENT, source_file_name TEXT NOT NULL, source_file_hash TEXT NOT NULL, source_file_base64 TEXT NOT NULL, review_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT DEFAULT (datetime('now','localtime')))`,
+    `CREATE TABLE IF NOT EXISTS material_price_points (id INTEGER PRIMARY KEY AUTOINCREMENT, series_id INTEGER NOT NULL, period TEXT NOT NULL, price REAL DEFAULT NULL, import_id INTEGER NOT NULL, source_sheet TEXT NOT NULL, source_row INTEGER NOT NULL, source_column INTEGER NOT NULL, UNIQUE(series_id,period,import_id))`,
+    `CREATE INDEX IF NOT EXISTS idx_material_price_point_series_period ON material_price_points(series_id,period,id DESC)`,
     `CREATE TABLE IF NOT EXISTS trend_items (id INTEGER PRIMARY KEY AUTOINCREMENT, query_category TEXT NOT NULL, category_type TEXT DEFAULT '直接查询', trend_direction TEXT DEFAULT '', confidence_level TEXT DEFAULT '', summary TEXT DEFAULT '', suggested_action TEXT DEFAULT '', raw_search_results TEXT DEFAULT '', last_updated_at TEXT DEFAULT '', magnitude_min REAL DEFAULT NULL, magnitude_max REAL DEFAULT NULL, magnitude_reference TEXT DEFAULT '', last_queried_at TEXT DEFAULT '', source_type TEXT DEFAULT 'decomposition', created_at TEXT DEFAULT (datetime('now','localtime')))`,
     `CREATE TABLE IF NOT EXISTS trend_sources (id INTEGER PRIMARY KEY AUTOINCREMENT, trend_item_id INTEGER NOT NULL, source_title TEXT DEFAULT '', source_url TEXT DEFAULT '', excerpt TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')))`,
     `CREATE TABLE IF NOT EXISTS trend_conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, trend_item_id INTEGER NOT NULL, question TEXT DEFAULT '', answer TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')))`,
@@ -360,6 +396,24 @@ async function ensureSchema(d: Database) {
   for (const sql of coreCreate) {
     await ignoreSchemaError(d.execute(sql));
   }
+  await d.execute(`CREATE TABLE IF NOT EXISTS historical_prices (
+    id INTEGER PRIMARY KEY, description TEXT NOT NULL, model TEXT NOT NULL DEFAULT '',
+    unit_price REAL NOT NULL CHECK(unit_price>=0), currency TEXT NOT NULL CHECK(length(currency)=3),
+    model_key TEXT NOT NULL, description_key TEXT NOT NULL, collection_id TEXT NOT NULL,
+    source_hash TEXT NOT NULL, source_name TEXT NOT NULL, source_sheet TEXT NOT NULL,
+    source_row INTEGER NOT NULL, source_cell TEXT NOT NULL, source_unit TEXT NOT NULL DEFAULT '', archive_name TEXT NOT NULL, archive_dir TEXT NOT NULL,
+    UNIQUE(source_hash,source_sheet,source_row,source_cell)
+  )`);
+  await d.execute('CREATE INDEX IF NOT EXISTS idx_historical_model ON historical_prices(model_key,id DESC)');
+  await d.execute('CREATE INDEX IF NOT EXISTS idx_historical_description ON historical_prices(description_key,id DESC)');
+  // Existing installations that only saved an Ollama URL keep that backend.
+  await d.execute(`INSERT OR IGNORE INTO settings (key, value)
+    SELECT 'local_ai_backend', CASE WHEN EXISTS (
+      SELECT 1 FROM settings WHERE key = 'local_ai_base_url' AND value LIKE '%:11434%'
+    ) THEN 'ollama' ELSE 'llama.cpp' END`);
+  await d.execute(`INSERT OR IGNORE INTO settings (key, value)
+    SELECT 'local_ai_base_url', CASE WHEN (SELECT value FROM settings WHERE key = 'local_ai_backend') = 'ollama'
+      THEN 'http://localhost:11434' ELSE 'http://127.0.0.1:8080' END`);
 
   // 首先确保关键表存在（防止迁移未执行）
   try {
@@ -449,7 +503,33 @@ async function ensureSchema(d: Database) {
   }
 
     // part_insights 补 handled_json（已处理组快照，供「已处理」视图查看/撤销）
+  if (!(await d.select<any[]>('PRAGMA table_info(product_categories)')).some(c => c.name === 'platform_fee_rate')) {
+    await d.execute('ALTER TABLE product_categories ADD COLUMN platform_fee_rate REAL DEFAULT NULL');
+  }
   await ignoreSchemaError(d.execute("ALTER TABLE part_insights ADD COLUMN handled_json TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN request_id TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN task_id TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN run_id TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN session_id TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN source_type TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN channel TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN payload_summary TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN privacy_status TEXT DEFAULT 'unknown'"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN approval_reason TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN transport_status TEXT DEFAULT 'unknown'"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN updated_at TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN request_url TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN request_method TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN request_body TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN request_headers TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN response_body TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN response_headers TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN response_hash TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN response_bytes INTEGER DEFAULT 0"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN response_complete INTEGER DEFAULT 0"));
+  await ignoreSchemaError(d.execute("ALTER TABLE ai_egress_audit ADD COLUMN http_status INTEGER DEFAULT 0"));
+
+  await ignoreSchemaError(d.execute('CREATE INDEX IF NOT EXISTS idx_ai_egress_request_id ON ai_egress_audit(request_id)'));
   await ignoreSchemaError(d.execute("ALTER TABLE projects ADD COLUMN specs TEXT DEFAULT ''"));
   await ignoreSchemaError(d.execute("ALTER TABLE sku_diffs ADD COLUMN new_model TEXT DEFAULT ''"));
   await ignoreSchemaError(d.execute("ALTER TABLE competitors ADD COLUMN screen_size TEXT DEFAULT ''"));
@@ -486,6 +566,9 @@ async function ensureSchema(d: Database) {
   await ignoreSchemaError(d.execute("ALTER TABLE trend_key_events ADD COLUMN source_url TEXT DEFAULT ''"));
 
   // 原有的列补齐逻辑
+  await ignoreSchemaError(d.execute("ALTER TABLE projects ADD COLUMN quote_date TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE project_bom_versions ADD COLUMN quote_date TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE parts ADD COLUMN price_date TEXT DEFAULT ''"));
   await ignoreSchemaError(d.execute('ALTER TABLE parts ADD COLUMN trend_enabled INTEGER DEFAULT 0'));
   await ignoreSchemaError(d.execute("ALTER TABLE parts ADD COLUMN trend_query_category TEXT DEFAULT ''"));
   await ignoreSchemaError(d.execute("ALTER TABLE parts ADD COLUMN trend_category_type TEXT DEFAULT '直接查询'"));
@@ -594,6 +677,45 @@ async function ensureSchema(d: Database) {
   await ignoreSchemaError(d.execute('ALTER TABLE project_measures ADD COLUMN forecast_saving REAL DEFAULT 0'));
   await ignoreSchemaError(d.execute('ALTER TABLE project_measures ADD COLUMN realized_saving REAL DEFAULT 0'));
   await ignoreSchemaError(d.execute("ALTER TABLE project_measures ADD COLUMN realized_evidence TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE supplier_quote_lines ADD COLUMN price_state TEXT DEFAULT 'legacy'"));
+  await ignoreSchemaError(d.execute("ALTER TABLE supplier_quote_batches ADD COLUMN tax_rate REAL DEFAULT NULL"));
+  await ignoreSchemaError(d.execute("ALTER TABLE supplier_quote_batches ADD COLUMN freight_mode TEXT DEFAULT 'unknown'"));
+  await ignoreSchemaError(d.execute("ALTER TABLE supplier_quote_batches ADD COLUMN freight_amount REAL DEFAULT NULL"));
+  await ignoreSchemaError(d.execute("ALTER TABLE supplier_quote_batches ADD COLUMN order_quantity REAL DEFAULT NULL"));
+  await ignoreSchemaError(d.execute("ALTER TABLE supplier_quote_batches ADD COLUMN valid_until TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE supplier_quote_batches ADD COLUMN lead_time TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE supplier_quote_batches ADD COLUMN terms_confirmed INTEGER DEFAULT 0"));
+  await ignoreSchemaError(d.execute("ALTER TABLE project_measures ADD COLUMN negotiation_item_id INTEGER DEFAULT NULL"));
+  await ignoreSchemaError(d.execute("ALTER TABLE project_measures ADD COLUMN realized_source_type TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute("ALTER TABLE project_measures ADD COLUMN realized_source_id INTEGER DEFAULT NULL"));
+  await ignoreSchemaError(d.execute("ALTER TABLE project_measures ADD COLUMN saving_detail_json TEXT DEFAULT '{}'"));
+  await ignoreSchemaError(d.execute('ALTER TABLE projects ADD COLUMN expected_quantity REAL DEFAULT NULL'));
+  await ignoreSchemaError(d.execute("ALTER TABLE competitor_boms ADD COLUMN cost_evidence_json TEXT DEFAULT '{}'"));
+  for (const column of ["part_specs TEXT DEFAULT ''",'source_review_id INTEGER DEFAULT NULL',"source_sheet TEXT DEFAULT ''",'source_row INTEGER DEFAULT NULL',"module_origin TEXT DEFAULT ''","remark TEXT DEFAULT ''"]) {
+    await ignoreSchemaError(d.execute(`ALTER TABLE competitor_boms ADD COLUMN ${column}`));
+  }
+  await d.execute(`CREATE TABLE IF NOT EXISTS competitor_import_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, competitor_id INTEGER NOT NULL,
+    source_file_name TEXT NOT NULL, source_file_hash TEXT NOT NULL, source_file_base64 TEXT NOT NULL,
+    review_json TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now','localtime')))`);
+  await d.execute('CREATE INDEX IF NOT EXISTS idx_competitor_reviews ON competitor_import_reviews(competitor_id,id)');
+  await ignoreSchemaError(d.execute("ALTER TABLE competitors ADD COLUMN market_evidence_json TEXT DEFAULT '{}'"));
+  await ignoreSchemaError(d.execute("ALTER TABLE supplier_quote_batches ADD COLUMN review_summary_json TEXT DEFAULT '{}'"));
+  await ignoreSchemaError(d.execute("ALTER TABLE projects ADD COLUMN base_config TEXT DEFAULT ''"));
+  await ignoreSchemaError(d.execute('ALTER TABLE project_skus ADD COLUMN source_batch_id INTEGER DEFAULT NULL'));
+  await ignoreSchemaError(d.execute('ALTER TABLE sku_diffs ADD COLUMN new_specs TEXT DEFAULT NULL'));
+  await ignoreSchemaError(d.execute("ALTER TABLE sku_diffs ADD COLUMN main_category TEXT DEFAULT ''"));
+  // 旧差异的 NULL 继续继承基础子类；新差异可独立保存或明确清空。
+  if (!(await d.select<{name:string}[]>('PRAGMA table_info(sku_diffs)')).some(column=>column.name==='sub_category')) {
+    if (migration.needed && !migration.backupPath && (await d.select<any[]>('SELECT id FROM sku_diffs LIMIT 1')).length) throw new Error('SKU 子类升级前自动备份未成功，请到设置 → 数据管理备份后重试');
+    await d.execute('ALTER TABLE sku_diffs ADD COLUMN sub_category TEXT DEFAULT NULL');
+  }
+  await d.execute(`CREATE TABLE IF NOT EXISTS quote_import_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id INTEGER NOT NULL UNIQUE, project_id INTEGER NOT NULL,
+    source_file_base64 TEXT NOT NULL, review_json TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now','localtime')))`);
+  await ignoreSchemaError(d.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_measure_negotiation ON project_measures(negotiation_item_id) WHERE negotiation_item_id IS NOT NULL"));
+  await d.execute(`INSERT OR IGNORE INTO project_measures (project_id,main_category,measure,status,remark,negotiation_item_id)
+    SELECT project_id,module_name,material_name || ' 谈价',CASE status WHEN 'sent' THEN '执行中' WHEN 'agreed' THEN '已完成' WHEN 'closed' THEN '已取消' ELSE '待执行' END,note,id FROM negotiation_items`);
   await ignoreSchemaError(d.execute('ALTER TABLE production_cost_savings ADD COLUMN project_bom_id INTEGER DEFAULT 0'));
   await ignoreSchemaError(d.execute("ALTER TABLE production_cost_savings ADD COLUMN project_code TEXT DEFAULT ''"));
   await ignoreSchemaError(d.execute("ALTER TABLE production_cost_savings ADD COLUMN project_name TEXT DEFAULT ''"));
@@ -628,8 +750,10 @@ async function ensureSchema(d: Database) {
   await ignoreSchemaError(d.execute("ALTER TABLE ai_advisor_insights ADD COLUMN severity TEXT DEFAULT 'info'"));
   await ignoreSchemaError(d.execute('ALTER TABLE ai_advisor_insights ADD COLUMN impact_amount REAL DEFAULT 0'));
   await ignoreSchemaError(d.execute("ALTER TABLE ai_advisor_insights ADD COLUMN impact_band TEXT DEFAULT 'low'"));
-  // project_boms 时间列（v2.3.19+）：快照回溯对比用；旧数据默认补当前时间
-  await ignoreSchemaError(d.execute("ALTER TABLE project_boms ADD COLUMN created_at TEXT DEFAULT (datetime('now','localtime'))"));
+  // 已有行的表不能 ALTER 非常量默认值；历史日期未知留空，不伪造为升级时间。
+  if (!(await d.select<{name:string}[]>('PRAGMA table_info(project_boms)')).some(column=>column.name==='created_at')) {
+    await d.execute("ALTER TABLE project_boms ADD COLUMN created_at TEXT DEFAULT ''");
+  }
   // 成本事实与版本快照补齐：unknown 不再被当成 0，旧行按已有器件/快照信息回填。
   await ignoreSchemaError(d.execute("ALTER TABLE project_bom_version_lines ADD COLUMN price_state TEXT DEFAULT 'unknown'"));
   await ignoreSchemaError(d.execute("ALTER TABLE project_bom_version_lines ADD COLUMN main_category TEXT DEFAULT ''"));
@@ -652,7 +776,7 @@ async function ensureSchema(d: Database) {
   await ignoreSchemaError(d.execute("UPDATE project_boms SET price_state=CASE WHEN COALESCE(price_state,'unknown') NOT IN ('confirmed','unknown','invalid') THEN 'unknown' WHEN COALESCE(price_state,'unknown')='unknown' AND COALESCE(part_cost,0)>0 THEN 'confirmed' ELSE COALESCE(price_state,'unknown') END"));
   await ignoreSchemaError(d.execute("ALTER TABLE competitor_boms ADD COLUMN price_state TEXT DEFAULT 'unknown'"));
   await ignoreSchemaError(d.execute("ALTER TABLE competitor_boms ADD COLUMN quantity_state TEXT DEFAULT 'confirmed'"));
-  await ignoreSchemaError(d.execute("UPDATE competitor_boms SET price_state=CASE WHEN COALESCE(price_state,'unknown')='unknown' AND COALESCE(estimated_cost,0)>0 THEN 'confirmed' ELSE COALESCE(price_state,'unknown') END, quantity_state=CASE WHEN COALESCE(quantity,0)>=0 THEN 'confirmed' ELSE 'invalid' END"));
+  await ignoreSchemaError(d.execute("UPDATE competitor_boms SET price_state=CASE WHEN COALESCE(price_state,'unknown')='unknown' AND COALESCE(estimated_cost,0)>0 THEN 'confirmed' ELSE COALESCE(price_state,'unknown') END, quantity_state=CASE WHEN quantity IS NULL THEN 'unknown' WHEN quantity>0 THEN 'confirmed' ELSE 'invalid' END"));
   // 器件供应商价格历史：补充 part_id/supplier_name 列（历史 bug：写入用了不存在的 supplier_price_history 表，
   // 此表从未写入过数据——统一写入 part_supplier_price_history 并按 part_id+supplier_name 检索）
   await ignoreSchemaError(d.execute('ALTER TABLE part_supplier_price_history ADD COLUMN part_id INTEGER DEFAULT 0'));
@@ -838,6 +962,7 @@ async function ensureSchema(d: Database) {
   } catch (e) { console.warn('project_boms 快照列回填失败:', e); }
 
   // ===== 查询索引（v2.3.19 性能优化：高频查询列建索引，幂等）=====
+  if(migration.needed)await upgradeQuoteIdentity(d,migration.backupPath);
   const indexSql = [
     'CREATE INDEX IF NOT EXISTS idx_parts_main_cat ON parts(main_category, sub_category)',
     'CREATE INDEX IF NOT EXISTS idx_parts_name ON parts(name)',
@@ -850,6 +975,7 @@ async function ensureSchema(d: Database) {
     'CREATE INDEX IF NOT EXISTS idx_spec_baselines_project ON project_spec_baselines(project_id, id)',
     'CREATE INDEX IF NOT EXISTS idx_tender_rounds_project ON tender_rounds(project_id, id)',
     'CREATE INDEX IF NOT EXISTS idx_quote_batches_project ON supplier_quote_batches(project_id, tender_round_id, id)',
+    'CREATE INDEX IF NOT EXISTS idx_quote_batches_source ON supplier_quote_batches(project_id, source_file_hash)',
     'CREATE INDEX IF NOT EXISTS idx_quote_lines_batch ON supplier_quote_lines(batch_id)',
     'CREATE INDEX IF NOT EXISTS idx_quote_lines_key ON supplier_quote_lines(canonical_key)',
     'CREATE INDEX IF NOT EXISTS idx_quote_matches_line ON quote_line_matches(quote_line_id, id)',
@@ -871,6 +997,14 @@ async function ensureSchema(d: Database) {
   for (const sql of indexSql) {
     await ignoreSchemaError(d.execute(sql));
   }
+  // 撤回旧口径的价格时长提醒；保留历史记录，不再作为待处理建议展示。
+  await d.execute(`UPDATE ai_advisor_insights SET status='dismissed', prompt='',
+    detail='已撤回：按整机统一报价日期复核，旧逐项/快照时间提醒不再使用。' || COALESCE(detail,'')
+    WHERE status='open' AND insight_type IN ('stale_part_price','stale_project_cost')
+      AND COALESCE(NULLIF(evidence_fingerprint,''),fingerprint,'') NOT LIKE '%|whole-quote-date-v4'`);
+  await d.execute(`UPDATE ai_recommendations SET status='dismissed',
+    conclusion='已撤回：缺少核实的价格日期，原编辑时间不支持该判断。' || COALESCE(conclusion,'')
+    WHERE status='open' AND source='auto_advisor' AND (title LIKE '%未调价%' OR title LIKE '%成本已%天未变动%' OR title LIKE '%价格依据距今%' OR title LIKE '%未新增成本留痕%')`);
   if (migration.needed) {
     await ignoreSchemaError(d.execute(`PRAGMA user_version = ${SCHEMA_VERSION}`));
     console.info(`[schema] v${SCHEMA_VERSION} applied${migration.backupPath ? ` backup=${migration.backupPath}` : ' backup=unavailable'}`);

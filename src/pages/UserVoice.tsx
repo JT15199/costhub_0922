@@ -1,6 +1,8 @@
+import { message } from '../uiFeedback';
+import { EmojiIcon, replaceEmoji } from '../iconMap';
 // 用户原声分析（v2.3.19，2026-08-18）：Excel 导入 → 自动分块 → 本地模型逐块提炼 → 汇总最有价值特性维度
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Card, Table, Tag, Progress, message, Empty, AutoComplete } from 'antd';
+import { Button, Card, Table, Tag, Progress, Empty, AutoComplete } from 'antd';
 import { UploadOutlined, PlayCircleOutlined, DeleteOutlined, MessageOutlined, DownloadOutlined } from '@ant-design/icons';
 import * as XLSX from 'xlsx';
 import { addVoiceItem, clearVoiceItems, getAllVoiceItems, getVoiceDimensions, getVoiceProducts, getProjects, getRunningVoiceRun } from '../db';
@@ -121,7 +123,7 @@ export default function UserVoice() {
         <Card size="small">
           <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 8 }}>用户原声提炼 · 最有价值特性维度（{product}，按声量排序）<span style={{ fontSize: 11, color: '#94A3B8', fontWeight: 400 }}> 点击行展开查看依据原声</span></div>
           <div style={{ fontSize: 11, color: '#94A3B8', marginBottom: 10, lineHeight: 1.6 }}>
-            🔥 声量 = 提到该特性的用户数（<b>在乎的人多</b>），主导排序最靠前；💬 好评率 = 正面占比（做得好不好）；😡 负面多 = 待改进。类型：<b>🔥强卖点</b>（声量高口碑好）/ <b>⚠️待改进</b>（声量高吐槽多）/ <b>○次要</b>（声量低）。
+            <EmojiIcon e="🔥" /> 声量 = 提到该特性的用户数（<b>在乎的人多</b>），主导排序最靠前；<EmojiIcon e="💬" /> 好评率 = 正面占比（做得好不好）；<EmojiIcon e="😡" /> 负面多 = 待改进。类型：<b><EmojiIcon e="🔥" />强卖点</b>（声量高口碑好）/ <b><EmojiIcon e="⚠️" />待改进</b>（声量高吐槽多）/ <b>○次要</b>（声量低）。
           </div>
           <Table size="small" dataSource={dims} rowKey="id" pagination={{ pageSize: 10 }}
             expandable={{
@@ -134,11 +136,11 @@ export default function UserVoice() {
             }}
             columns={[
               { title: '特性维度', dataIndex: 'name', render: (v: string) => <b>{v}</b> },
-              { title: '🔥 声量', dataIndex: 'weight', width: 80, align: 'center', render: (v: number) => <b style={{ color: '#0A84FF', fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>{v}</b> },
-              { title: '💬 好评率', key: 'q', width: 90, align: 'center', render: (_: any, r: any) => { const quality = r.count > 0 ? Math.round((r.positive / r.count) * 100) : 0; return <Tag color={quality >= 60 ? 'green' : quality >= 30 ? 'orange' : 'red'}>{quality}%</Tag>; } },
-              { title: '👍 正面', dataIndex: 'positive', width: 70, align: 'center', render: (v: number) => <span style={{ color: '#10B981', fontWeight: 600 }}>{v}</span> },
-              { title: '👎 负面', dataIndex: 'negative', width: 70, align: 'center', render: (v: number) => <span style={{ color: '#DC2626', fontWeight: 600 }}>{v}</span> },
-              { title: '类型', key: 'kind', width: 90, align: 'center', render: (_: any, r: any) => r.kind === 'strong' ? <Tag color="red">🔥强卖点</Tag> : r.kind === 'fix' ? <Tag color="orange">⚠️待改进</Tag> : <Tag color="default">○次要</Tag> },
+              { title: replaceEmoji('🔥 声量'), dataIndex: 'weight', width: 80, align: 'center', render: (v: number) => <b style={{ color: '#0A84FF', fontSize: 14, fontVariantNumeric: 'tabular-nums' }}>{v}</b> },
+              { title: replaceEmoji('💬 好评率'), key: 'q', width: 90, align: 'center', render: (_: any, r: any) => { const quality = r.count > 0 ? Math.round((r.positive / r.count) * 100) : 0; return <Tag color={quality >= 60 ? 'green' : quality >= 30 ? 'orange' : 'red'}>{quality}%</Tag>; } },
+              { title: replaceEmoji('👍 正面'), dataIndex: 'positive', width: 70, align: 'center', render: (v: number) => <span style={{ color: '#10B981', fontWeight: 600 }}>{v}</span> },
+              { title: replaceEmoji('👎 负面'), dataIndex: 'negative', width: 70, align: 'center', render: (v: number) => <span style={{ color: '#DC2626', fontWeight: 600 }}>{v}</span> },
+              { title: '类型', key: 'kind', width: 90, align: 'center', render: (_: any, r: any) => r.kind === 'strong' ? <Tag color="red"><EmojiIcon e="🔥" />强卖点</Tag> : r.kind === 'fix' ? <Tag color="orange"><EmojiIcon e="⚠️" />待改进</Tag> : <Tag color="default">○次要</Tag> },
               { title: '声量分布', key: 'bar', render: (_: any, r: any) => { const max = dims[0]?.weight || 1; return <div style={{ height: 10, background: '#F1F5F9', borderRadius: 5, overflow: 'hidden' }}><div style={{ width: Math.round((r.weight / max) * 100) + '%', height: '100%', background: 'linear-gradient(90deg,#0A84FF,#5E5CE6)' }} /></div>; } },
             ]} />
         </Card>

@@ -1,0 +1,25 @@
+.competitor-sheet-analysis { min-width:0; container-type:inline-size; }
+.competitor-analysis-tabs { margin-top:12px; min-width:0; }
+.competitor-analysis-tabs .ant-tabs-tabpane { min-width:0; }
+.competitor-product-context { display:flex; flex-wrap:wrap; align-items:end; gap:10px 16px; margin:0 0 12px; }
+.competitor-product-context label { display:grid; gap:4px; font-size:12px; min-width:0; max-width:100%; }
+.competitor-product-context .ant-select { width:280px; max-width:100%; }
+.competitor-product-context > span { font-size:11px; color:var(--color-text-secondary); }
+.cost-wall-panel .ant-card-head-wrapper { flex-wrap:wrap; gap:8px; }
+.cost-wall-panel .ant-card-head-title { flex:1 0 100%; }
+.cost-wall-panel .ant-card-extra { margin-inline-start:0; max-width:100%; }
+.competitor-sheet-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin:12px 0; padding:16px 0; border-block:1px solid var(--color-border); }
+.competitor-sheet-summary small,.competitor-sheet-note,.competitor-sheet-cell-note { color:var(--color-text-secondary); font-size:12px; line-height:1.7; }
+.competitor-sheet-summary strong { display:block; margin-top:5px; font-size:19px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.competitor-sheet-charts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; }
+.competitor-sheet-charts > div { min-width:0; }
+.competitor-sheet-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin:12px 0; }
+.competitor-sheet-toolbar :is(h2,h3),.competitor-sheet-charts h3 { margin:0; font-size:16px; font-weight:600; }
+.competitor-sheet-cell-note { display:block; overflow-wrap:anywhere; }
+.competitor-sheet-issues { color:var(--color-error); padding:12px; border-inline-start:3px solid currentColor; background:color-mix(in srgb,var(--color-error) 6%,var(--color-surface)); }
+.competitor-sheet-layouts { margin:12px 0; }
+.competitor-sheet-layouts label { display:inline-flex; flex-wrap:wrap; align-items:center; gap:6px; margin:6px 12px 6px 0; }
+.competitor-bom-details { margin-top:16px; }
+.competitor-bom-details > summary { cursor:pointer; padding:10px 4px; color:var(--color-text-secondary); }
+@container (max-width:780px) { .competitor-sheet-charts { grid-template-columns:minmax(0,1fr); } }
+@container (max-width:500px) { .competitor-sheet-summary { grid-template-columns:minmax(0,1fr); gap:8px; } }

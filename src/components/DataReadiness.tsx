@@ -8,20 +8,26 @@ const LEVEL_META: Record<string, { label: string; dot: string; color: string; bg
   ok: { label: '有', dot: '#1F7A4C', color: '#1F7A4C', bg: 'rgba(31,122,76,0.07)' },
   partial: { label: '半', dot: '#A67C1F', color: '#A67C1F', bg: 'rgba(166,124,31,0.07)' },
   missing: { label: '缺', dot: '#C0392B', color: '#C0392B', bg: 'rgba(192,57,43,0.07)' },
+  unknown: { label: '待检查', dot: '#64748B', color: '#64748B', bg: 'rgba(100,116,139,0.07)' },
 };
 
-export default function DataReadiness() {
+export default function DataReadiness({ active = true }: { active?: boolean }) {
   const [items, setItems] = useState<ReadinessItem[] | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    if (!active) return;
     let alive = true;
-    getDataReadiness().then(l => { if (alive) setItems(l); }).catch(() => { if (alive) setItems([]); });
-    return () => { alive = false; };
-  }, []);
+    const refresh = () => getDataReadiness().then(l => { if (alive) { setItems(l); setFailed(false); } }).catch(() => { if (alive) setFailed(true); });
+    void refresh();
+    const timer = setInterval(refresh, 30000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [active]);
 
   const okN = items?.filter(i => i.level === 'ok').length ?? 0;
   const missingN = items?.filter(i => i.level === 'missing').length ?? 0;
-  const partialN = (items?.length ?? 0) - okN - missingN;
+  const partialN = items?.filter(i => i.level === 'partial').length ?? 0;
+  const unknownN = items?.filter(i => i.level === 'unknown').length ?? 0;
 
   return (
     <div style={{ background: '#F4F3EE', border: '1px solid #E6E4DC', borderRadius: 10, padding: '12px 14px 10px' }}>
@@ -30,7 +36,9 @@ export default function DataReadiness() {
         <span style={{ fontSize: 11, color: '#9A978B' }}>缺什么 · 能做到什么样 · 建议怎么补</span>
       </div>
 
-      {items === null ? (
+      {failed ? (
+        <div style={{ fontSize: 11.5, color: '#C0392B', padding: '6px 0' }}>数据就绪度检查失败，请确认数据库可用后重新打开使用指南。</div>
+      ) : items === null ? (
         <div style={{ fontSize: 11.5, color: '#9A978B', padding: '6px 0' }}>正在扫描本地数据…</div>
       ) : items.length === 0 ? (
         <div style={{ fontSize: 11.5, color: '#9A978B', padding: '6px 0' }}>暂无数据可扫描</div>
@@ -41,12 +49,13 @@ export default function DataReadiness() {
             <span style={{ color: '#1F7A4C', fontWeight: 600 }}>● {okN} 就绪</span>
             {partialN > 0 && <span style={{ color: '#A67C1F', fontWeight: 600 }}>● {partialN} 半就绪</span>}
             {missingN > 0 && <span style={{ color: '#C0392B', fontWeight: 600 }}>● {missingN} 缺数据</span>}
+            {unknownN > 0 && <span style={{ color: '#64748B', fontWeight: 600 }}>● {unknownN} 待检查</span>}
             <span style={{ marginLeft: 'auto', color: '#9A978B' }}>就绪项可立即用；缺数据项看「建议」补一步即可解锁</span>
           </div>
 
           {items.map(it => {
             const meta = LEVEL_META[it.level] || LEVEL_META.missing;
-            const prefix = it.level === 'ok' ? '现在能' : '缺了会';
+            const prefix = it.level === 'ok' ? '现在能' : it.level === 'unknown' ? '检查状态' : '缺了会';
             return (
               <div key={it.key} style={{ background: meta.bg, borderLeft: '3px solid ' + meta.dot, borderRadius: 6, padding: '7px 10px', marginBottom: 6 }}>
                 <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>

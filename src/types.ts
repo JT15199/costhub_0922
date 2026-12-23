@@ -1,11 +1,12 @@
 export interface Part {
   id?: number; main_category: string; sub_category: string; category: string;
   name: string; model: string; cost: number; specs: string; projects: string;
-  remark: string; created_at?: string; updated_at?: string;
+  remark: string; price_date?: string; created_at?: string; updated_at?: string;
 }
 export interface Project {
   id?: number; code: string; name: string; project_type: string; stage?: string;
-  tier: string; status: string; screen_size: string; resolution: string;
+  category?: string; specs?: string; category_specs?: string;
+  tier: string; status: string; quote_date?: string; screen_size: string; resolution: string;
   refresh_rate: string; panel_type: string; platform_fee_rate: number;
   profit_rate: number; target_price?: number; financial_target_cost?: number; charter_assumptions?: string; reference_project_id?: number; image?: string; created_at?: string;
 }
@@ -47,12 +48,13 @@ export interface CostReview {
   }
 export interface Measure {
   id?: number; project_id: number; main_category: string; measure: string;
-  status: string; due_date: string; owner: string; remark: string; forecast_saving?: number; realized_saving?: number; realized_evidence?: string;
+  status: string; due_date: string; owner: string; remark: string; forecast_saving?: number; realized_saving?: number; realized_evidence?: string; negotiation_item_id?: number; realized_source_type?: 'quote_line' | 'bom_version' | ''; realized_source_id?: number;
 }
 export interface ProductionCostSaving {
   id?: number; project_id: number; project_code?: string; project_name?: string; saving_year: number;
   project_bom_id?: number; part_id?: number; part_name?: string; part_model?: string; module_name?: string;
   unit_saving: number; annual_shipments: number; annual_benefit?: number; note?: string;
+  source_measure_id?: number; quantity_unit?: '件' | '台';
 }
 export interface DashboardStats {
   total_parts: number; total_projects: number; active_projects: number;

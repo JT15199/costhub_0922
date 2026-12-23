@@ -1,9 +1,11 @@
+import { LOCAL_BUSINESS_FIELD_VALUE_RE } from './security';
+
 // 云端查询脱敏评审（纯函数，2026-09-21）
 // 背景：旧闸门只有"通过 / 不通过"两态——不通过时直接抛错，用户看不到到底哪条规则命中、也没法处理，
 // 只能反复重来（用户反馈："不同意的能标出来哪里有问题，如果工具自己觉得怎么都敏感，那他就自己换个名称给我，
 // 或者经过我的同意也能审批下去，我永远是有最高权限"）。
 // 本模块把"不通过"拆成两级：
-//   ① hard（业务机密：金额/成本、供应商与公司名、项目代号与内部字段、BOM/料号/客户/订单）
+//   ① hard（具体金额、公司/厂家名、以及带具体值的本地字段）
 //      —— 任何情况都不外发（这是 CLAUDE.md 的成本数据红线），只能改用建议的通用名后再发；
 //   ② soft（公开可查、但可能带内部线索：器件型号、规格数字、疑似编号短码）
 //      —— 用户可以看清命中内容后强制批准（最高权限在本机、且只涉及三个白名单字段）。
@@ -46,19 +48,20 @@ interface Rule {
   advice: string;
 }
 
-/** 硬规则：命中即不可外发（金额/成本、供应商公司、项目与内部业务字段）。 */
+/** 硬规则只拦具体本地数据；通用业务主题词进入可审阅的软风险。 */
 const HARD_RULES: Rule[] = [
   { level: 'hard', re: /[¥￥]\s*\d+(?:\.\d+)?/g, rule: '金额（¥/￥）', advice: '去掉金额，只保留物料通用名' },
   { level: 'hard', re: /\d+(?:\.\d+)?\s*(?:元|块钱|万元|亿元)/g, rule: '金额（元）', advice: '去掉金额，只保留物料通用名' },
   { level: 'hard', re: /(?:成本|单价|采购价|报价|价格|毛利|利润)\s*[:：]?\s*[¥￥]?\s*\d+(?:\.\d+)?/g, rule: '成本类数字', advice: '成本数字属于本地数据，不能外发' },
   { level: 'hard', re: /[\u4e00-\u9fa5]{2,6}(?:科技|电子|半导体|光电|精密|股份|集团|实业|能源|光学|材料|模具|塑胶|五金|有限(?:公司)?|公司|厂)/g, rule: '公司/厂家名称', advice: '去掉公司名，改用物料通用名' },
-  { level: 'hard', re: /(?:项目代号|项目名|项目编号|料号|物料编码|BOM|客户|内部成本|目标成本|采购合同|订单号|供应商)/g, rule: '项目/内部业务字段', advice: '本地业务字段不能外发' },
+  { level: 'hard', re: LOCAL_BUSINESS_FIELD_VALUE_RE, rule: '本地业务字段值', advice: '去掉具体本地字段和值后再查询' },
   // 只把"字母 + 2~3 位数字"当项目短码（M270/A002）；一位数字的（USB3/BT5）是公开标准词，不误判。
   { level: 'hard', re: /\b[A-Z]{1,3}[-_]?\d{2,3}\b/g, rule: '项目/产品短码（如 M270、A002）', advice: '去掉项目短码，只保留物料通用名' },
 ];
 
 /** 软规则：公开信息，但可能带内部线索；用户可核对后强制批准。 */
 const SOFT_RULES: Rule[] = [
+  { level: 'soft', re: /\bBOM\b|物料清单|成本|单价|供应商/giu, rule: '商业主题词', advice: '这里只能确认是通用主题词；核对正文不含具体本地数据后再批准' },
   { level: 'soft', re: /\b[A-Z]{1,6}\d[A-Z0-9\-_.]{1,}\b/g, rule: '器件型号/料号形态', advice: '型号公开可查，但会暴露选型；可强制发送或改用通用名' },
   { level: 'soft', re: /\d+(?:\.\d+)?\s*(?:寸|英寸|吋)/g, rule: '规格参数（尺寸）', advice: '规格数字可公开查询，确认后再发' },
   { level: 'soft', re: /\d+(?:\.\d+)?\s*(?:mm|cm|MHz|GHz|KHz|Hz|nm|um|μm)/gi, rule: '规格参数（物理/频率）', advice: '规格数字可公开查询，确认后再发' },
@@ -93,7 +96,7 @@ function dedupe(items: QueryRiskItem[]): QueryRiskItem[] {
 
 /**
  * 评审一次云端查询（只看允许外发的三个字段）。
- * allowModel=true 时（模型原生搜索/公开型号查询）型号与规格不再算命中，其余硬规则不变。
+ * allowModel=true 时（模型原生搜索/公开型号查询）型号与规格不再算命中，具体本地字段仍是硬拦截。
  */
 export function reviewQuery(input: { material?: string; category?: string; question?: string }, options: { allowModel?: boolean } = {}): QueryReview {
   const fields: Array<[FieldName, string]> = [
@@ -101,7 +104,7 @@ export function reviewQuery(input: { material?: string; category?: string; quest
     ['category', String(input.category || '')],
     ['question', String(input.question || '')],
   ];
-  const softRules = options.allowModel ? SOFT_RULES.filter(rule => rule.rule.includes('数字区间')) : SOFT_RULES;
+  const softRules = options.allowModel ? SOFT_RULES.filter(rule => rule.rule === '数字区间' || rule.rule === '商业主题词') : SOFT_RULES;
   const items = dedupe(fields.flatMap(([field, text]) => collect(text, [...HARD_RULES, ...softRules], field)));
   const hardCount = items.filter(item => item.level === 'hard').length;
   const softCount = items.filter(item => item.level === 'soft').length;
@@ -120,6 +123,7 @@ const HARD_STRIPPERS: RegExp[] = [
   /[¥￥]\s*\d+(?:\.\d+)?/g,
   /\d+(?:\.\d+)?\s*(?:元|块钱|万元|亿元)/g,
   /(?:成本|单价|采购价|报价|价格|毛利|利润)\s*[:：]?\s*[¥￥]?\s*\d+(?:\.\d+)?/g,
+  LOCAL_BUSINESS_FIELD_VALUE_RE,
   /[\u4e00-\u9fa5]{2,6}(?:科技|电子|半导体|光电|精密|股份|集团|实业|能源|光学|材料|模具|塑胶|五金|有限(?:公司)?|公司|厂)/g,
   /\b[A-Z]{1,3}[-_]?\d{2,3}\b/g,
 ];

@@ -240,7 +240,7 @@ export default function DataTable(props: DataTableProps) {
   const tableComponents = useMemo(() => (tableId ? { header: { cell: ResizableTh } } : undefined), [tableId]);
 
   return (
-    <div>
+    <div className="data-table" style={{ minWidth: 0, maxWidth: '100%' }}>
       {tableId && columns.length > 0 && !hideToolbar && (
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
           <Popover
@@ -256,14 +256,11 @@ export default function DataTable(props: DataTableProps) {
           </Popover>
         </div>
       )}
-      {/* ⚠️ 2026-08-18 溢出修复：列总宽超容器时在表格容器内横向滚动，不撑破页面 */}
-      <div style={{ overflowX: 'auto' }}>
-        <Table
-          {...safeRest}
-          columns={enhancedColumns}
-          components={tableComponents}
-        />
-      </div>
+      <Table
+        {...safeRest}
+        columns={enhancedColumns}
+        components={tableComponents}
+      />
     </div>
   );
 }

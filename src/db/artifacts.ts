@@ -17,7 +17,7 @@ export function classifyArtifact(input: { artifactSource?: string; artifactType?
   if (source === 'quote_review' || source === 'quote') return { domain: 'quote', resultForm: 'quote_review' };
   if (source === 'selling_analysis' || source === 'product') return { domain: 'product', resultForm: 'product_voice' };
   const tools = new Set(input.toolIds || []);
-  if ([...tools].some(id => ['insight_material_trend', 'query_material_insight', 'query_supplier_trend'].includes(id))) return { domain: 'material', resultForm: 'material_overview' };
+  if ([...tools].some(id => ['insight_material_trend', 'query_material_insight', 'query_supplier_trend', 'query_material_price_history'].includes(id))) return { domain: 'material', resultForm: 'material_overview' };
   if ([...tools].some(id => ['query_project_cost', 'query_project_bom', 'query_target_status', 'query_project_health', 'query_project_module_value'].includes(id))) return { domain: 'project', resultForm: 'project_cost' };
   if ([...tools].some(id => ['quote_review', 'query_tender_analysis', 'rank_quote_negotiations', 'explain_quote_change'].includes(id))) return { domain: 'quote', resultForm: 'quote_review' };
   if ([...tools].some(id => ['query_voice_dims', 'save_selling_analysis'].includes(id))) return { domain: 'product', resultForm: 'product_voice' };
@@ -54,13 +54,13 @@ function viewItem(row: any, meta: any = {}): AnalysisLibraryItem {
   const object = objectFrom(data, meta.domain || info.domain, fallback);
   return { ...row, item_key: itemKey(source, Number(row.id)), domain: (meta.domain || info.domain) as AnalysisDomain, result_form: info.domain === 'material' && data.decomposition ? 'material_decomposition' : info.resultForm, object_type: meta.object_type || object.type, object_id: meta.object_id || object.id, object_name: meta.object_name || object.name || fallback, favorite: Boolean(Number(meta.favorite)), archived: Boolean(Number(meta.archived)) };
 }
-export async function getAnalysisLibraryItems(limit = 120): Promise<AnalysisLibraryItem[]> {
+export async function getAnalysisLibraryItems(limit = 120, includeMaterial = true): Promise<AnalysisLibraryItem[]> {
   await ensureArtifactTables();
   const [saved, projects, quotes, recommendations] = await Promise.all([getAnalysisArtifacts(limit), import('./projects').then(m => m.getProjectAnalysis(limit)).catch(() => [] as any[]), import('./projects').then(m => m.getQuoteReviewLogs(limit)).catch(() => [] as any[]), import('./ai').then(m => m.getRecommendations()).catch(() => [] as any[])]);
   const d = await getDb();
   let selling: any[] = [], trends: any[] = [];
   try { selling = await d.select<any[]>('SELECT * FROM selling_point_analysis ORDER BY id DESC LIMIT ?', [limit]); } catch { }
-  try { trends = await d.select<any[]>('SELECT ts.*, ti.query_category, ti.id AS trend_item_id FROM trend_snapshots ts LEFT JOIN trend_items ti ON ti.id = ts.trend_item_id ORDER BY ts.id DESC LIMIT ?', [limit]); } catch { }
+  if (includeMaterial) try { trends = await d.select<any[]>('SELECT ts.*, ti.query_category, ti.id AS trend_item_id FROM trend_snapshots ts LEFT JOIN trend_items ti ON ti.id = ts.trend_item_id ORDER BY ts.id DESC LIMIT ?', [limit]); } catch { }
   const legacy = [
     ...projects.map((r: any) => ({ id: r.id, artifact_source: 'project_analysis', artifact_type: 'project_analysis', title: `项目分析 · ${r.project_code || '未命名项目'}`, summary: r.conclusion || '', data_json: json({ answer: r.conclusion || '', project_code: r.project_code }, {}), source_json: '[]', session_id: 0, created_at: r.created_at || '', updated_at: r.created_at || '', object_type: 'project', object_id: String(r.project_id || ''), object_name: r.project_code || '' })),
     ...quotes.map((r: any) => ({ id: r.id, artifact_source: 'quote_review', artifact_type: 'quote_review', title: '报价审价记录', summary: r.verdict_summary || '', data_json: json({ answer: r.verdict_summary || '', quote_input: r.quote_input }, {}), source_json: '[]', session_id: 0, created_at: r.created_at || '', updated_at: r.created_at || '', object_type: 'quote_batch', object_id: String(r.id), object_name: '报价批次' })),
@@ -138,7 +138,7 @@ export async function getAnalysisLibraryItems(limit = 120): Promise<AnalysisLibr
   });
   const metas = await d.select<any[]>('SELECT * FROM analysis_item_meta');
   const metaMap = new Map(metas.map(m => [m.item_key, m]));
-  return [...savedWithFreshness, ...legacy].map(r => viewItem(r, metaMap.get(itemKey(String(r.artifact_source || 'ai_panel'), Number(r.id))))).filter(r => !r.archived).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0, Math.max(1, Math.min(limit, 300)));
+  return [...savedWithFreshness, ...legacy].map(r => viewItem(r, metaMap.get(itemKey(String(r.artifact_source || 'ai_panel'), Number(r.id))))).filter(r => !r.archived && (includeMaterial || r.domain !== 'material')).sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0, Math.max(1, Math.min(limit, 300)));
 }
 export async function updateAnalysisItemMeta(key: string, patch: Partial<Pick<AnalysisLibraryItem, 'domain' | 'object_type' | 'object_id' | 'object_name' | 'favorite' | 'archived'>>) {
   await ensureArtifactTables();

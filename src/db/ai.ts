@@ -11,7 +11,7 @@ export async function approvalPayloadHash(input: { material: string; category?: 
   return sha256(JSON.stringify({ category: (input.category || '').trim(), material: input.material.trim(), question: (input.question || '').trim() }));
 }
 
-export async function createApprovalGrant(input: { material: string; category?: string; question?: string; scopeLevel?: string; payloadHash?: string; previewJson?: string; expiresMinutes?: number; requestUrl?: string; requestMethod?: string; grantClass?: 'payload' | 'theme' }) {
+export async function createApprovalGrant(input: { material: string; category?: string; question?: string; scopeLevel?: string; payloadHash?: string; previewJson?: string; expiresMinutes?: number; requestUrl?: string; requestMethod?: string; grantClass?: 'payload' | 'theme' | 'repeat_exact' }) {
   // 授权哈希必须由 Rust 网关在写入时计算；前端传入的哈希只保留兼容字段，不能作为签发依据。
   // grantClass='theme'（用户勾选"记住此主题不再询问"）：Rust 侧把有效期放宽到最长 7 天，仅对 C1 / 公开型号检索主题生效。
   return invoke<any>('create_cloud_approval_grant', {
@@ -29,11 +29,11 @@ export async function createApprovalGrant(input: { material: string; category?: 
   });
 }
 
-export async function getValidApprovalGrant(input: { material: string; category?: string; question?: string; payloadHash?: string; scopeLevel?: string; requestUrl?: string }) {
+export async function getValidApprovalGrant(input: { material: string; category?: string; question?: string; payloadHash?: string; scopeLevel?: string; requestUrl?: string; grantClass?: 'repeat_exact' }) {
   return invoke<any>('get_valid_cloud_approval_grant', {
     request: {
       material: input.material.trim(), category: (input.category || '').trim(), question: (input.question || '').trim(),
-      payloadHash: input.payloadHash, scopeLevel: input.scopeLevel, requestUrl: input.requestUrl,
+      payloadHash: input.payloadHash, scopeLevel: input.scopeLevel, requestUrl: input.requestUrl, grantClass: input.grantClass,
     },
   });
 }
@@ -48,12 +48,6 @@ export async function getActiveApprovalGrants() {
 
 export async function revokeActiveApprovalGrants() {
   await invoke('revoke_active_cloud_approval_grants');
-}
-
-export async function saveEgressAudit(input: { grantId?: number; target: string; model?: string; payloadHash: string; fields: string[]; status: string; errorMessage?: string }) {
-  const d = await getDb();
-  const result = await d.execute('INSERT INTO ai_egress_audit (grant_id, target, model, payload_hash, fields_json, status, error_message) VALUES (?,?,?,?,?,?,?)', [input.grantId || 0, input.target, input.model || '', input.payloadHash, json(input.fields, []), input.status, (input.errorMessage || '').slice(0, 500)]);
-  return result.lastInsertId;
 }
 
 export async function createAnalysisRun(input: { runId: string; skillId?: string; skillVersion?: string; question?: string; dataFingerprint?: string }) {

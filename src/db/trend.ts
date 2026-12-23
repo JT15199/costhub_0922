@@ -159,7 +159,8 @@ export function groupMaterialInsightRows(trendItems: any[], treeNodes: any[], sn
     })[0];
     const trendIds = groupedItems.map(item => Number(item.id)).filter(Number.isFinite);
     const subjectSnaps = snaps.filter(snap => trendIds.includes(Number(snap.trend_item_id)));
-    const latestSnapshot = latestById(subjectSnaps);
+    const last = latestById(subjectSnaps);
+    const latestSnapshot = (last?.query_time && subjectSnaps.find(s=>s.trend_item_id===last.trend_item_id && s.query_time===last.query_time && s.skill_used==='price-trend')) || last;
     const completed = subjectSnaps.length > 0 || !!trendItem?.trend_direction || !!trendItem?.summary;
     subjects.push({
       key: `direct:${key}`,
@@ -328,8 +329,11 @@ export async function getTrendProjectContext(trendItemId: number) {
   return (await getDb()).select<any[]>(`SELECT p.id AS part_id, p.name AS part_name, p.model AS part_model,
     pr.id AS project_id, pr.code AS project_code, pr.name AS project_name,
     pb.module_name, pb.quantity,
-    CASE WHEN pb.part_cost > 0 THEN pb.part_cost ELSE p.cost END AS unit_cost,
-    (CASE WHEN pb.part_cost > 0 THEN pb.part_cost ELSE p.cost END) * COALESCE(pb.quantity, 1) AS line_cost
+    CASE WHEN pb.price_state = 'confirmed' AND pb.part_cost = 0 THEN 0
+      WHEN pb.part_cost > 0 AND COALESCE(pb.price_state, '') NOT IN ('unknown', 'invalid') THEN pb.part_cost ELSE NULL END AS unit_cost,
+    (CASE WHEN pb.price_state = 'confirmed' AND pb.part_cost = 0 THEN 0
+      WHEN pb.part_cost > 0 AND COALESCE(pb.price_state, '') NOT IN ('unknown', 'invalid') THEN pb.part_cost ELSE NULL END)
+      * CASE WHEN pb.quantity > 0 THEN pb.quantity ELSE NULL END AS line_cost
     FROM trend_items ti
     JOIN parts p ON (
       EXISTS (SELECT 1 FROM trend_part_mapping tpm WHERE tpm.trend_item_id = ti.id AND tpm.part_id = p.id)

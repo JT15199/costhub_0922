@@ -2,6 +2,13 @@ const HEADER_WORDS = ['评价内容', '评价', '评论内容', '评论', '反�
 const normalize = (value: unknown) => String(value ?? '').trim().toLowerCase();
 const natural = (value: string) => /[\u4e00-\u9fffA-Za-z]{2,}/.test(value) && !/^\d+[./-]?\d*$/.test(value);
 
+export function extractVoiceProduct(question: string, fileName: string): string {
+  const cleaned = question.replace(/^(?:请(?:帮我)?|帮我|麻烦(?:你)?)\s*(?:把|将|导入|录入|分析|整理)?(?:一下)?\s*/, '');
+  const match = cleaned.match(/([\u4e00-\u9fa5A-Za-z0-9][\u4e00-\u9fa5A-Za-z0-9 .\-]{1,30}?)(?:的(?:评论|评价|原声|源声)|评论|评价|原声|源声)/);
+  if (match) return match[1].trim();
+  return fileName.replace(/\.(xlsx|xls|csv|txt)$/i, '').replace(/_?(?:京东评论|淘宝评论|评论|评价|原声|用户原声|源声|抓取)_?/g, '').replace(/^_+|_+$/g, '').trim() || 'AI导入';
+}
+
 export type VoiceSheetDetection = { sheetName: string; rows: any[][]; headerRow: number; contentColumn: number; headers: string[]; contents: string[]; preview: string[]; confidence: number; headerFound: boolean };
 
 export function isLikelyVoiceAttachment(name: string, detection: Pick<VoiceSheetDetection, 'confidence' | 'headerFound'>): boolean {

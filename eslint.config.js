@@ -6,7 +6,7 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist', 'src-tauri/target', '显示器成本管理_v2.2部署包']),
+  globalIgnores(['dist', 'src-tauri/target', '.build-portable', 'artifacts/quality', '显示器成本管理_v2.2部署包']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [

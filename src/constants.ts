@@ -77,7 +77,8 @@ function hashStr(s: string): number {
  * 分类自动配色：预设 8 类用固定色；其他分类用哈希起点线性探测分配未用色，
  * 结果持久化到 localStorage（catColorMap）——同屏分类不撞色、跨渲染顺序/跨会话稳定。
  */
-export function getCategoryColor(cat: string): string {
+export function getCategoryColor(cat: string | null | undefined): string {
+  if (typeof cat !== 'string' || !cat.trim()) return CATEGORY_COLORS['其他'];
   if (CATEGORY_COLORS[cat]) return CATEGORY_COLORS[cat];
   let map: Record<string, string> = {};
   try { map = JSON.parse(localStorage.getItem('catColorMap') || '{}'); } catch { /* ignore */ }

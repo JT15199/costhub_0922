@@ -1,7 +1,8 @@
+import { message } from '../uiFeedback';
 // 新项目目标成本制定面板（v2.3.19，2026-08-28 用户：直接做到位——特性级可编辑+视图切换+持久化）
 // 领域 = BOM main_category 分组；特性 = 卖点（声量）；新特性（无声量）预算手输；分配明细持久化 project_target_features
 import { useEffect, useMemo, useState } from 'react';
-import { Select, InputNumber, Button, Table, Tag, message } from 'antd';
+import { Select, InputNumber, Button, Table, Tag } from 'antd';
 import { getProjects, getProjectBOMs, getSellingPoints, getSellingPointMaps, getTargets, saveTarget, getTargetFeatures, saveTargetFeatures } from '../db';
 import { buildTargetAllocation, computeModuleCosts } from '../targetAllocation';
 import { bomExtendedCostStrict } from '../ai/contracts';
@@ -44,7 +45,7 @@ export default function TargetAllocationPanel({ projectId }: { projectId: number
       (r.domains as any[]).forEach((d: any) => d.features.forEach((f: any) => { init[featKey(d.name, f.name)] = f.targetCost; }));
       saved.forEach((s: any) => { if (!s.is_new) { const k = featKey(s.domain, s.feature_name); if (k in init) init[k] = s.target_cost; } });
       setFeatTargets(init);
-    } catch (e: any) { message.error('生成失败：' + String(e?.message || e).slice(0, 200)); }
+    } catch (e: any) { message.error('生成失败：' + String(e?.message || e)); }
     setLoading(false);
   };
 
@@ -75,7 +76,7 @@ export default function TargetAllocationPanel({ projectId }: { projectId: number
       }
       message.success('已保存 ' + result.domains.length + ' 个领域目标（含 ' + feats.length + ' 个特性分配明细）——驾驶舱目标达成按新分配跟踪');
       try { window.dispatchEvent(new CustomEvent('costhub-targets-updated')); } catch { }
-    } catch (e: any) { message.error('保存失败：' + String(e?.message || e).slice(0, 200)); }
+    } catch (e: any) { message.error('保存失败：' + String(e?.message || e)); }
     setSaving(false);
   };
 

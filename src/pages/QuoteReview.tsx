@@ -1,7 +1,9 @@
+import { message } from '../uiFeedback';
+import { EmojiIcon, replaceEmoji } from '../iconMap';
 // AI 审价助手（v2.3.19，2026-08-18，大模型解锁新能力 #1）
 // 贴供应商报价 → AI 逐项审价（合理/偏高/虚高 + 合理价 + 议价弹药），对照系统已有参考价 + 品类常识
 import { useEffect, useState } from 'react';
-import { Card, Button, Input, Table, Tag, message, Empty, Tooltip } from 'antd';
+import { Card, Button, Input, Table, Tag, Empty, Tooltip } from 'antd';
 import { AuditOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { getParts, getAllPartSuppliers, getSetting, getQuoteReviewLogs } from '../db';
 import { startOllamaStream, logLocalAICall } from '../ollama';
@@ -103,16 +105,16 @@ export default function QuoteReview() {
         <Card size="small">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
             <b style={{ fontSize: 12.5 }}>审价结果</b>
-            {xu > 0 && <Tag color="red">❌ {xu} 虚高</Tag>}
-            {gao > 0 && <Tag color="orange">⚠️ {gao} 偏高</Tag>}
-            {result.filter(i => i.verdict === '合理').length > 0 && <Tag color="green">✅ {result.filter(i => i.verdict === '合理').length} 合理</Tag>}
+            {xu > 0 && <Tag color="red"><EmojiIcon e="❌" /> {xu} 虚高</Tag>}
+            {gao > 0 && <Tag color="orange"><EmojiIcon e="⚠️" /> {gao} 偏高</Tag>}
+            {result.filter(i => i.verdict === '合理').length > 0 && <Tag color="green"><EmojiIcon e="✅" /> {result.filter(i => i.verdict === '合理').length} 合理</Tag>}
             <span style={{ fontSize: 11, color: '#94A3B8' }}>共 {result.length} 项</span>
             {result.some(i => i.verdict === 'unknown') && <Tag>{result.filter(i => i.verdict === 'unknown').length} 待核实</Tag>}
           </div>
           <Table size="small" dataSource={result} rowKey="index" pagination={false} columns={[
             { title: '#', dataIndex: 'index', width: 44, align: 'center' },
             { title: '项目', dataIndex: 'item', render: (v: string) => <b>{v}</b> },
-            { title: '判定', dataIndex: 'verdict', width: 80, align: 'center', render: (v: string) => <Tag color={VERDICT_TAG[v]?.color || 'default'}>{VERDICT_TAG[v]?.text || v}</Tag> },
+            { title: '判定', dataIndex: 'verdict', width: 80, align: 'center', render: (v: string) => <Tag color={VERDICT_TAG[v]?.color || 'default'}>{VERDICT_TAG[v] ? replaceEmoji(VERDICT_TAG[v].text) : v}</Tag> },
             { title: '合理价', dataIndex: 'fair_price', width: 120, render: (v: string) => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{v || '—'}</span> },
             { title: '依据', dataIndex: 'reason', render: (v: string) => <span style={{ fontSize: 11.5, color: '#475569' }}>{v || '—'}</span> },
             { title: '议价要点', dataIndex: 'negotiate', width: 200, render: (v: string) => <Tooltip title={v}><span style={{ fontSize: 11.5, color: '#0A84FF' }}>{v || '—'}</span></Tooltip> },
@@ -124,7 +126,7 @@ export default function QuoteReview() {
         <Card size="small"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="粘贴报价后点「AI 审价」，结果在这里逐项列出" /></Card>
       )}
 
-      {/* 历史审价记录（quote_review 工具/AI 审价后自动落库） */}
+      {/* 历史审价记录仅由独立的 save_quote_review 确认写入 */}
       {logs.length > 0 && (
         <Card size="small" title={<span><AuditOutlined style={{ marginRight: 6 }} />历史审价记录</span>} styles={{ body: { padding: '8px 12px', maxHeight: 240, overflowY: 'auto' } }}>
           {logs.map((l: any) => (

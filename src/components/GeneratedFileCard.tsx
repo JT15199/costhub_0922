@@ -1,5 +1,6 @@
+import { message } from '../uiFeedback';
 ﻿import { useState } from 'react';
-import { Button, message } from 'antd';
+import { Button } from 'antd';
 import { ExportOutlined, FileExcelOutlined, FileTextOutlined, FolderOpenOutlined } from '@ant-design/icons';
 import { invoke } from '@tauri-apps/api/core';
 
@@ -8,10 +9,20 @@ export interface GeneratedFileMeta {
   type: string;
   dir: string;
   path: string;
+  archivedOriginal?: true;
+}
+
+export function isGeneratedFileMeta(value: unknown): value is GeneratedFileMeta {
+  return !!value && typeof value === 'object' && ['name', 'type', 'dir', 'path'].every(key => typeof (value as any)[key] === 'string' && (value as any)[key].trim());
+}
+
+export function isArchivedOriginal(file: GeneratedFileMeta) {
+  return file.archivedOriginal || (/^附件_.+_[\da-f]{16}\.[a-z]+$/i.test(file.name) && /(?:^|[\\/])资料归档[\\/]/.test(file.dir));
 }
 
 export default function GeneratedFileCard({ file }: { file: GeneratedFileMeta }) {
   const [busy, setBusy] = useState(false);
+  if (!isGeneratedFileMeta(file)) return null;
   const open = async () => {
     setBusy(true);
     try {
@@ -28,17 +39,20 @@ export default function GeneratedFileCard({ file }: { file: GeneratedFileMeta })
       message.error('定位文件失败：' + String((error as Error)?.message || error));
     } finally { setBusy(false); }
   };
-  const icon = file.type === 'xlsx' ? <FileExcelOutlined /> : <FileTextOutlined />;
+  const spreadsheet = /^(xlsx?|xlsm|csv|tsv)$/i.test(file.type);
   return (
-    <div style={{ display: 'grid', gap: 5, padding: '8px 10px', marginTop: 6, border: '1px solid var(--ai-panel-border,#E6E4DC)', borderRadius: 8, background: 'var(--color-surface,#FFF)' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--color-text-primary,#181713)' }}>
-        {icon}<b>{file.name}</b><span style={{ color: 'var(--color-text-tertiary,#9A978B)', fontSize: 10.5 }}>{file.type.toUpperCase()}</span>
+    <div className={`ai-file-result${spreadsheet ? ' is-spreadsheet' : ''}`}>
+      <div className="ai-file-result-row">
+        <span className="ai-file-result-icon" aria-hidden="true">{spreadsheet ? <FileExcelOutlined /> : <FileTextOutlined />}</span>
+        <div className="ai-file-result-name">
+          <b title={file.name}>{file.name}</b><span>{spreadsheet && file.type.toLowerCase().startsWith('xls') ? 'Excel 工作簿' : file.type.toUpperCase()}</span>
+        </div>
+        <div className="ai-file-result-actions">
+          <Button type="text" size="small" icon={<ExportOutlined />} onClick={() => void open()} disabled={busy}>打开文件</Button>
+          <Button type="text" size="small" icon={<FolderOpenOutlined />} onClick={() => void reveal()} disabled={busy} title="在文件夹中显示" aria-label="在文件夹中显示" />
+        </div>
       </div>
-      <div style={{ fontSize: 10.5, color: 'var(--color-text-secondary,#5F5D54)', overflowWrap: 'anywhere' }}>保存位置：{file.path}</div>
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        <Button size="small" icon={<ExportOutlined />} onClick={() => void open()} disabled={busy}>打开文件</Button>
-        <Button size="small" icon={<FolderOpenOutlined />} onClick={() => void reveal()} disabled={busy}>在文件夹中显示</Button>
-      </div>
+      <details><summary>保存位置</summary><div>{file.path}</div></details>
     </div>
   );
 }

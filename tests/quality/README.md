@@ -349,14 +349,13 @@ V2 改为**基线制**：
 
 | 项目 | 数量 |
 |---|---|
-| `.build-portable/` 打包产物造成的 Parsing error | **107**（配置噪声，非源码问题） |
+| `.build-portable/` 与 `artifacts/quality/` 生成产物 | **0**（由 ESLint 全局忽略） |
 | 源码 `react-hooks`「Cannot access refs during render」error | 6 |
-| 源码 warning | 149（`no-useless-assignment` 38、`exhaustive-deps` 29、`no-useless-escape` 15、`prefer-const` 13 …） |
-| **`npm run lint` 合计** | **263 → 已回到基线 262** |
-| `src` + `tests` 单独跑 | 155（真实代码债口径，记入基线文件的 `sourceSubset`，仅作趋势） |
+| 源码 warning | 148（`no-useless-assignment` 37、`exhaustive-deps` 29、`no-useless-escape` 15、`prefer-const` 13 …） |
+| **`npm run lint` 合计** | **154（6 errors / 148 warnings）** |
+| `src` + `tests` 单独跑 | 154（同一真实代码债口径） |
 
-> 修掉那 107 个 error 只需往 `eslint.config.js` 的 `globalIgnores` 加入 `.build-portable/`，
-> 但那属于**生产配置变更**，留待独立的 lint clean-up 轮次处理。
+> ESLint 不会自动遵守 gitignore；`eslint.config.js` 显式忽略 `.build-portable/` 与 Harness 生成的 `artifacts/quality/`，避免二进制/浏览器数据被当作源码扫描。
 
 ---
 

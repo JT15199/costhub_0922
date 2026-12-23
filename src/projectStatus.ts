@@ -1,3 +1,4 @@
+import { formatMoney } from './formatMoney';
 // 项目状态点（v2.3.19 界面轻量化）：每个项目的健康状态汇总
 // danger = 目标超支（驾驶舱红色预警）；warn = 报价情报涉及/成本快照异动；info = 有其他提示
 import { computeTargetStatuses, detectSnapshotChanges } from './targetInsight';
@@ -22,7 +23,7 @@ export function computeProjectStatuses(
   computeTargetStatuses(projects, targetsByProject, bomsByProject)
     .filter(t => t.missed)
     .forEach(t => {
-      if (t.diff != null) out[t.projectId].reasons.push(`${t.domain} 超目标 ¥${t.diff.toFixed(2)}`);
+      if (t.diff != null) out[t.projectId].reasons.push(`${t.domain} 超目标 ¥${formatMoney(t.diff)}`);
     });
 
   // 2) 报价情报（未读且涉及该项目）→ warn

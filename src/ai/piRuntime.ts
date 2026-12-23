@@ -1,7 +1,8 @@
 import { createSpreadsheetTool } from './spreadsheetTool';
-import { schemaFor, prepareBusinessArgs } from './toolSchema';
+import { schemaFor, prepareBusinessArgs, validateNestedArgs } from './toolSchema';
 import { createBashTool, createEditTool, createReadTool, createWriteTool, formatSkillsForSystemPrompt, type Agent, type AgentEvent, type AgentTool, type AgentMessage } from '@earendil-works/pi-agent-core';
 import { Type, type ImageContent } from '@earendil-works/pi-ai';
+import { Value } from 'typebox/value';
 import { listTools, type AiTool } from '../aiTools';
 import type { AiToolResult } from './contracts';
 import { getToolManifest } from './toolRegistry';
@@ -10,7 +11,8 @@ import type { CloudProvider } from './cloudProvider';
 import type { CloudSafeContext, CloudSafeDropCounts } from './cloudContext';
 import { deriveContextSourceTypes, type PrivacyDecision } from './privacyRouter';
 import type { PiExecutionContext } from './piExecution';
-import { parseAnalysisChart, renderAnalysisSvg, type ChartArtifact } from './analysisChart';
+import { ANALYSIS_CHART_TYPES, analysisChartOption, analysisChartNote, parseAnalysisChart, renderAnalysisSvg, type ChartArtifact } from './analysisChart';
+import { chartDataRows } from '../chartTheme';
 import { compactContext, type CompactionPolicy, type CompactionStats, type CompactionState } from './contextPolicy';
 import { createModelProfile, type ModelProfile, type ModelUsage } from './modelProfile';
 import { createDiscoveryTools, discoverTools, formatToolCatalog, isDiscoveryTool, parseActivatedToolIds } from './toolSelection';
@@ -66,6 +68,8 @@ export interface PiRunOptions {
   systemPrompt: string;
   userContent: string;
   tools: AiTool[];
+  toolAllowlist?: { business: readonly string[]; native: readonly string[] };
+  limits?: { rounds: number; toolCalls: number };
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
   agentMessages?: AgentMessage[];
   execution?: PiExecutionContext;
@@ -130,7 +134,16 @@ function nativeExecutionTools(execution?: PiExecutionContext, events?: PiRunOpti
   };
   const wrap = (tool: any, env = execution.env): AgentTool => ({
     ...tool,
-    execute: (callId: string, args: any, signal?: AbortSignal, onUpdate?: any) => tool.execute(callId, normalizeTaskArgs(args), signal, onUpdate, { env }),
+    execute: async (callId: string, args: any, signal?: AbortSignal, onUpdate?: any) => {
+      const normalized = normalizeTaskArgs(args);
+      if (['write', 'edit'].includes(tool.name)) {
+        const target = await env.absolutePath(normalized.path || '');
+        if (!target.ok) throw target.error;
+        if (/^\.costhub-results(?:[\\/]|$)/i.test(normalizeTaskPath(target.value))) throw new Error('系统保留的原始结果不能由 AI 覆写；请另存到报告文件。');
+        if (/^attachments-[^\\/]+(?:[\\/]|$)/i.test(normalizeTaskPath(target.value))) throw new Error('上传附件原稿只读；请在其他目录创建修改副本，再交付复核。');
+      }
+      return tool.execute(callId, normalized, signal, onUpdate, { env });
+    },
   });
   const readTool = wrap(createReadTool());
   const readProperties = ((readTool.parameters as any)?.properties || {}) as Record<string, unknown>;
@@ -232,6 +245,104 @@ function nativeExecutionTools(execution?: PiExecutionContext, events?: PiRunOpti
       return { content: [{ type: 'text' as const, text }], details: { file: args.path, sheet: args.sheet || null, availableSheets, sheets: makeSheets(limit).map(({ name, totalRows, offset: pageOffset, returnedRows, nextOffset }) => ({ name, totalRows, offset: pageOffset, returnedRows, nextOffset })), ...(fullResultPath ? { fullResultPath } : {}) } };
     },
   };
+  const searchFiles: AgentTool = {
+    name: 'search_files', label: '搜索任务文件',
+    description: '在当前隔离任务目录按相对路径 glob 搜文件名，或按文字查找文本文件内容。跳过 .skills 和符号链接；最多遍历 500 项、8 层，最多读取 2 MiB 的文本文件并返回 40 条结果。无 Shell、数据库或网络访问。',
+    parameters: Type.Object({
+      pattern: Type.Optional(Type.String({ maxLength: 160, description: '相对路径 glob，例如 **/*.csv 或 quotes/*.md；不能包含 .. 或绝对路径' })),
+      query: Type.Optional(Type.String({ maxLength: 240, description: '大小写不敏感的字面文本；只扫描常见文本格式且单文件不超过 256 KiB' })),
+      maxResults: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: '最多返回的匹配数，默认 20' })),
+    }),
+    execute: async (_callId: string, rawArgs: unknown, signal?: AbortSignal) => {
+      const args = rawArgs as { pattern?: string; query?: string; maxResults?: number };
+      const pattern = (args.pattern || '**/*').replace(/\\/g, '/').replace(/^\.\//, '');
+      const query = args.query?.trim();
+      if ((!args.pattern && !query) || pattern.length > 160 || pattern.startsWith('/') || /^[A-Za-z]:/.test(pattern) || pattern.split('/').includes('..')) {
+        throw new Error('请提供搜索文字或相对路径 glob；路径不能越出任务目录。');
+      }
+      if (query && query.length > 240) throw new Error('搜索文字最多 240 个字符。');
+      let glob = '^';
+      for (let index = 0; index < pattern.length; index++) {
+        const char = pattern[index];
+        if (char === '*' && pattern[index + 1] === '*') {
+          if (pattern[index + 2] === '/') { glob += '(?:.*/)?'; index += 2; }
+          else { glob += '.*'; index++; }
+        } else if (char === '*') glob += '[^/]*';
+        else if (char === '?') glob += '[^/]';
+        else glob += char.replace(/[|\\{}()[\]^$+?.]/g, '\\$&');
+      }
+      const matchesPath = new RegExp(`${glob}$`, 'i');
+      const root = execution.workspace.replace(/[\\/]+$/, '');
+      const prefix = `${root}\\`.toLocaleLowerCase();
+      const relativePath = (path: string) => {
+        const normalized = path.replace(/\//g, '\\');
+        return normalized.toLocaleLowerCase().startsWith(prefix) ? normalized.slice(prefix.length).replace(/\\/g, '/') : '';
+      };
+      const textExtensions = /\.(csv|css|html?|ini|js|jsx|json|log|md|ps1|py|rs|sh|toml|ts|tsx|txt|xml|ya?ml)$/i;
+      const results: Array<Record<string, unknown>> = [];
+      const pending = [{ path: '.', depth: 0 }];
+      let visited = 0, bytesRead = 0, skippedLarge = 0, limited = false;
+      const maxResults = Math.min(40, Math.max(1, Math.floor(args.maxResults || 20)));
+      while (pending.length && visited < 500 && results.length < maxResults) {
+        if (signal?.aborted) throw new Error('文件搜索已取消');
+        const directory = pending.shift()!;
+        const listed = await execution.env.listDir(directory.path);
+        if (!listed.ok) throw listed.error;
+        for (const entry of listed.value) {
+          if (signal?.aborted) throw new Error('文件搜索已取消');
+          if (++visited > 500) { limited = true; break; }
+          if (entry.name.toLocaleLowerCase() === '.skills' || entry.kind === 'symlink') continue;
+          const relative = relativePath(entry.path);
+          if (!relative || relative.split('/').some(segment => segment.toLocaleLowerCase() === '.skills')) continue;
+          if (entry.kind === 'directory') {
+            if (directory.depth < 8) pending.push({ path: entry.path, depth: directory.depth + 1 });
+            else limited = true;
+            continue;
+          }
+          if (entry.kind !== 'file' || !matchesPath.test(relative)) continue;
+          if (!query) { results.push({ path: relative, size: entry.size }); continue; }
+          if (!textExtensions.test(entry.name)) continue;
+          if (entry.size > 256 * 1024 || bytesRead + entry.size > 2 * 1024 * 1024) { skippedLarge++; continue; }
+          const text = await execution.env.readTextFile(entry.path);
+          if (!text.ok || text.value.includes('\0')) continue;
+          bytesRead += entry.size;
+          const needle = query.toLocaleLowerCase();
+          const lines = text.value.split(/\r?\n/);
+          for (let lineIndex = 0; lineIndex < lines.length && results.length < maxResults; lineIndex++) {
+            const line = lines[lineIndex];
+            const matchAt = line.toLocaleLowerCase().indexOf(needle);
+            if (matchAt < 0) continue;
+            const start = Math.max(0, matchAt - 80);
+            results.push({ path: relative, line: lineIndex + 1, excerpt: `${start ? '…' : ''}${line.slice(start, start + 240)}${line.length > start + 240 ? '…' : ''}` });
+          }
+        }
+      }
+      if (pending.length || visited >= 500 || results.length >= maxResults) limited = true;
+      const payload = { query: query || null, pattern, results, scannedEntries: visited, bytesRead, skippedLargeFiles: skippedLarge, limited };
+      return { content: [{ type: 'text' as const, text: JSON.stringify(payload) }], details: payload };
+    },
+  };
+  const presentFile: AgentTool = {
+    name: 'present_file', label: '交付任务文件',
+    description: '把隔离任务目录中的现成文件显示为 AiPanel 交付卡片，供用户打开或定位。只允许 xlsx/xls/csv/txt/md/json/pdf/docx/pptx；不执行文件，不访问目录外路径。',
+    parameters: Type.Object({ path: Type.String({ maxLength: 500, description: '任务目录内的相对文件路径' }) }),
+    execute: async (_callId: string, rawArgs: unknown, signal?: AbortSignal) => {
+      if (signal?.aborted) throw new Error('文件交付已取消');
+      const args = normalizeTaskArgs(rawArgs) as { path?: string };
+      const path = String(args.path || '').trim();
+      const absolute = await execution.env.absolutePath(path);
+      if (!absolute.ok) throw absolute.error;
+      const info = await execution.env.fileInfo(absolute.value);
+      if (!info.ok) throw info.error;
+      if (info.value.kind !== 'file') throw new Error('只能交付单个普通文件。');
+      const extension = info.value.name.split('.').pop()?.toLocaleLowerCase() || '';
+      if (!['xlsx', 'xls', 'csv', 'txt', 'md', 'json', 'pdf', 'docx', 'pptx'].includes(extension)) throw new Error('该文件类型不能通过安全交付卡片打开。');
+      const filePath = info.value.path;
+      const separator = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+      const file = { name: info.value.name, type: extension, dir: filePath.slice(0, separator), path: filePath };
+      return { content: [{ type: 'text' as const, text: `文件已交付：${file.name}\n位置：${file.path}` }], details: { file } };
+    },
+  };
   const powershell: AgentTool = {
     name: 'powershell', label: 'PowerShell',
     description: 'Run a PowerShell command in the task workspace. stdout/stderr are returned; long output is saved to the task workspace.',
@@ -253,13 +364,14 @@ function nativeExecutionTools(execution?: PiExecutionContext, events?: PiRunOpti
       const args = rawArgs as { code: string; timeout?: number };
       const result = await env.exec(args.code, { timeout: args.timeout, abortSignal: signal, onStdout: value => events?.onToolProgress?.(name, value, callId), onStderr: value => events?.onToolProgress?.(name, value, callId) });
       if (!result.ok) throw result.error;
+      if (result.value.exitCode !== 0) throw new Error(JSON.stringify(result.value));
       return { content: [{ type: 'text' as const, text: JSON.stringify(result.value) }], details: result.value };
     },
   } as AgentTool) : null;
-  const tools: AgentTool[] = [read, createSpreadsheetTool(execution), wrap(createWriteTool()), wrap(createEditTool())];
+  const tools: AgentTool[] = [read, searchFiles, presentFile, createSpreadsheetTool(execution), wrap(createWriteTool()), wrap(createEditTool())];
   if (resultStore) tools.push({
     name: 'result_read', label: '读取完整结果',
-    description: 'Read a locally stored large tool result by resultId. Use offset/limit for line ranges or query for matching lines; never guess omitted values.',
+    description: 'Read a locally stored large tool result by resultId. Use offset/limit for line ranges or query for literal matching lines. Keep query unchanged and pass nextOffset to continue all matches; null means the end. Never guess omitted values.',
     parameters: Type.Object({
       resultId: Type.String({ description: 'Local result reference returned by a tool' }),
       offset: Type.Optional(Type.Integer({ minimum: 0, description: '0-based line offset' })),
@@ -269,6 +381,10 @@ function nativeExecutionTools(execution?: PiExecutionContext, events?: PiRunOpti
     execute: async (_callId: string, rawArgs: unknown) => {
       const args = rawArgs as { resultId: string; offset?: number; limit?: number; query?: string };
       const result = await resultStore.read(args.resultId, args);
+      if (JSON.stringify(result).length > 6000) {
+        const hint = { resultId: args.resultId, fullContentPath: result.result.fullContentPath, totalLines: result.totalLines, offset: result.offset, returnedLines: result.returnedLines, nextOffset: result.nextOffset, lineNumbers: result.matches?.map(match => match.line) || [(result.offset || 0) + 1], truncated: true, instruction: '该页包含长行。使用 read(path=fullContentPath, offset=lineNumbers 中的行号, charOffset=0, limit=40) 读取原文，沿 read 返回的 nextOffset/nextCharOffset 继续；read 行号从 1 开始。本回执 nextOffset 用于 result_read 的下一页，保持 query 不变，null 才是结束。不得猜测未读值。' };
+        return { content: [{ type: 'text' as const, text: JSON.stringify(hint) }], details: hint };
+      }
       return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], details: result };
     },
   });
@@ -277,17 +393,49 @@ function nativeExecutionTools(execution?: PiExecutionContext, events?: PiRunOpti
   if (execution.shellEnabled) { const python = scriptTool('python', execution.pythonEnv); const node = scriptTool('node', execution.nodeEnv); if (python) tools.push(python); if (node) tools.push(node); }
   tools.push({
     name: 'render_analysis_chart', label: '分析图表',
-    description: 'Generate a polished inline chart and SVG file from observed query/attachment data. Use bar for comparisons, line for ordered time, donut for 2–6 nonnegative parts. spec is JSON: {title,takeaway,type,unit,source,basis,labels:string[],series:[{name,values:(number|null)[]}]}. Cite actual sources, never invent numbers. No shell needed.',
-    parameters: Type.Object({ spec: Type.String({ description: 'Chart JSON matching the documented schema; source and basis required' }) }),
+    description: `Generate an interactive inline chart and complete SVG from observed data. Types: ${ANALYSIS_CHART_TYPES.join(', ')}. Read the bundled analysis-charts Skill for selection and advanced schema. Base spec JSON: {title,takeaway,type,unit,source,basis,labels:string[],series:[{name,values:[]}]}. scatter/bubble use tuples and axes; boxplot takes raw samples; radar requires maxima. Waterfall reconciliation, Pareto and quartiles are calculated by code. Cite actual sources; never invent values or fill unknown with zero. No shell/network/database write needed.`,
+    parameters: Type.Object({
+      spec: Type.Optional(Type.String({ description:'Chart JSON for general data. Use business for CostHub source-bound charts.' })),
+      business: Type.Optional(Type.Union([
+        Type.Object({ kind:Type.Literal('quote'), projectId:Type.Integer({ minimum:1 }), beforeId:Type.Integer({ minimum:1 }), afterId:Type.Integer({ minimum:1 }), config:Type.String() }),
+        Type.Object({ kind:Type.Literal('competitor'), projectId:Type.Integer({ minimum:1 }), competitorId:Type.Integer({ minimum:1 }), skuCode:Type.Optional(Type.String()) }),
+        Type.Object({ kind:Type.Literal('material'), seriesId:Type.Integer({ minimum:1 }), projectId:Type.Integer({ minimum:1 }) }),
+      ])),
+    }),
     execute: async (callId, raw: unknown, signal) => {
       if (signal?.aborted) throw new Error('已取消绘图');
-      const chart = parseAnalysisChart((raw as { spec: string }).spec);
+      const { spec, business } = raw as { spec?:string; business?:Record<string, any> };
+      if (Boolean(spec) === Boolean(business)) throw new Error('请选择一种图表来源');
+      let chart;
+      if (business) {
+        const keys = { quote:['projectId','beforeId','afterId'], competitor:['projectId','competitorId'], material:['seriesId','projectId'] } as const;
+        const kind = business.kind as keyof typeof keys;
+        if (!Object.hasOwn(keys, kind) || keys[kind].some(key => !Number.isSafeInteger(business[key]) || business[key] <= 0)) throw new Error('业务图表需要查询返回的准确 ID');
+        const { quoteWaterfall, competitorRangeChart, materialAdjustmentChart } = await import('./businessCharts');
+        if (kind === 'quote') {
+          if (typeof business.config !== 'string') throw new Error('请输入已审报价的配置');
+          chart = await quoteWaterfall(business.projectId,business.beforeId,business.afterId,business.config);
+        } else if (kind === 'competitor') {
+          if (business.skuCode !== undefined && typeof business.skuCode !== 'string') throw new Error('SKU 代号无效');
+          const db = await import('../db/competitors');
+          chart = competitorRangeChart(await db.compareProjectCompetitor(business.projectId,business.competitorId,business.skuCode),await db.getCompetitorBOMs(business.competitorId));
+        } else chart = await materialAdjustmentChart(business.seriesId,business.projectId);
+        if (!chart) throw new Error('当前业务数据不足以生成图表，请先补齐对比依据');
+      } else chart = parseAnalysisChart(spec);
       const path = `charts/analysis-${crypto.randomUUID()}.svg`;
       const result = await execution.env.writeFile(path, renderAnalysisSvg(chart), signal);
       if (!result.ok) throw result.error;
+      if (signal?.aborted) throw new Error('已取消绘图');
       const artifact = { chart, path, workspace: execution.workspace };
       events?.onChart?.(artifact);
-      return { content: [{ type: 'text', text: JSON.stringify({ message: '图表已显示在对话中并保存 SVG', path, chart }) }], details: { artifact, callId } };
+      const computed = new Map<string, { metric: string; value: unknown }[]>();
+      if (['waterfall', 'pareto', 'boxplot'].includes(chart.type)) for (const row of chartDataRows(analysisChartOption(chart))) {
+        if (row.key === 'samples') continue;
+        if (!computed.has(row.name)) computed.set(row.name, []);
+        computed.get(row.name)!.push({ metric: row.series, value: row.value });
+      }
+      const calculated = computed.size ? [...computed].map(([item, values]) => ({ item, values })) : undefined;
+      return { content: [{ type: 'text', text: JSON.stringify({ message: '图表已显示在对话中并保存完整 SVG', path, title: chart.title, type: chart.type, source: chart.source, basis: chart.basis, method: analysisChartNote(chart), calculated }) }], details: { artifact, callId } };
     },
   });
   if (history?.historySearch && history.historyRead) {
@@ -316,9 +464,10 @@ function nativeExecutionTools(execution?: PiExecutionContext, events?: PiRunOpti
 
 export async function runPiAgent(options: PiRunOptions): Promise<{ finalText: string; rounds: number; messages: AgentMessage[]; workingState: WorkingState; compactionState?: CompactionState }> {
   const resultStore = options.execution ? createResultStore(options.execution) : undefined;
-  const executionTools = nativeExecutionTools(options.execution, options.onEvent, options, resultStore);
+  const allowedBusiness = (id: string) => !options.toolAllowlist || options.toolAllowlist.business.includes(id);
+  const executionTools = nativeExecutionTools(options.execution, options.onEvent, options, resultStore).filter(tool => !options.toolAllowlist || options.toolAllowlist.native.includes(tool.name));
   const discoveryTools = createDiscoveryTools();
-  const initialTools = [...options.tools, ...discoveryTools.filter(discovery => !options.tools.some(tool => tool.id === discovery.id))];
+  const initialTools = [...options.tools.filter(tool => isDiscoveryTool(tool.id) || allowedBusiness(tool.id)), ...discoveryTools.filter(discovery => !options.tools.some(tool => tool.id === discovery.id))];
   const selected = new Map(initialTools.map(tool => [tool.id, tool]));
   const dynamicPiTools = new Map<string, AgentTool>();
   const activatedToolIds = new Set<string>();
@@ -336,10 +485,15 @@ export async function runPiAgent(options: PiRunOptions): Promise<{ finalText: st
     label: tool.name,
     description: tool.desc,
     parameters: schemaFor(tool),
-    prepareArguments: (args: unknown) => prepareBusinessArgs(tool.id, args),
+    prepareArguments: (args: unknown) => {
+      const prepared = prepareBusinessArgs(tool.id, args);
+      // Validate original nested values before SDK coercion can turn unknown prices into zero.
+      validateNestedArgs(tool, prepared);
+      return prepared;
+    },
     execute: async (callId, args, signal) => {
       if (tool.id === 'discover_tools') {
-        const found = discoverTools(String((args as any)?.query || ''), String((args as any)?.domains || ''));
+        const found = discoverTools(String((args as any)?.query || ''), String((args as any)?.domains || '')).filter(candidate => allowedBusiness(candidate.id));
         const added = found.filter(candidate => activateBusinessTool(candidate.id));
         added.forEach(candidate => activatedToolIds.add(candidate.id));
         const result = { ok: true, text: formatToolCatalog(found) + (added.length ? `\n\n已激活：${added.map(candidate => candidate.id).join('、')}；下一轮可直接调用。` : ''), result: undefined };
@@ -390,6 +544,7 @@ export async function runPiAgent(options: PiRunOptions): Promise<{ finalText: st
     },
   });
   const activateBusinessTool = (id: string): AiTool | undefined => {
+    if (!allowedBusiness(id)) return undefined;
     const tool = listTools().find(candidate => candidate.id === id && candidate.manifest);
     if (!tool) return undefined;
     selected.set(id, tool);
@@ -420,6 +575,7 @@ export async function runPiAgent(options: PiRunOptions): Promise<{ finalText: st
   let lastUsage: ModelUsage | undefined;
   let emptyAnswerRecoveryUsed = false;
   let round = 0;
+  let roundLimitReached = false;
   let compactionState: CompactionState | undefined = options.compactionState;
   let workingState = normalizeWorkingState(options.workingState, String(options.sessionId ?? options.runId ?? crypto.randomUUID()));
   let observedTurnMessages: AgentMessage[] = [];
@@ -434,7 +590,7 @@ export async function runPiAgent(options: PiRunOptions): Promise<{ finalText: st
     try { await options.onCheckpoint?.(messages, pending, workingState, compactionState); } catch (error) { checkpointError = error; throw error; }
     finally { metrics.checkpointMs += performance.now() - start; }
   };
-  const initialSystemPrompt = nativeToolPrompt(options.systemPrompt) + '\n\n【固定计算分工】查项目最贵/最便宜/Top N 用 query_project_bom(view=rank, metric=unit_cost或extended_cost, limit=N)，均价/极值/总额用 summary，模块/类别汇总用 group。已给项目名称或代号时直接查，无需先列项目。排序、求和、均值、占比由工具完成，不分页读取后口算，不再调用 calc 重算；拿到充分证据立即回答，缺项和并列要说明。\n【原生工具模式】当前运行在 Pi 原生工具模式。必须通过提供的原生 function/tool 调用工具；不要在正文输出伪造 JSON 调用标记。工具返回后再继续回答。常驻业务工具不足时，先调用 discover_tools(query, domains)；它会返回匹配工具的参数 schema 并自动激活，下一轮再调用对应业务工具。也可显式调用 activate_tools(tool_ids)。发现提示不是权限判定，写工具仍必须经过用户明确授权和现有确认门禁。' + (options.execution ? `\n\n【表格分工】Excel/CSV 金额核对、汇总、对比优先 analyze_spreadsheet：inspect 查看少量表头和样例，再明确列、明细行范围和计价口径，用 calculate 批量处理。禁止逐行口算或为固定计算逐页读取全表；结果文件是证据，只有需要解释具体异常才续读。不要对相同文件和参数重复计算。模型负责列识别、归类、异常解释；不确定的映射先核实，不得猜测。\n【任务文件与图表】分析比较时可使用 render_analysis_chart 生成图表，不必等待用户说出工具名称。不得虚构数字；Skills 可通过 read 按需读取。任务目录：${options.execution.workspace}。文件工具仅允许访问此目录；命令执行${options.execution.shellEnabled ? '已授权，运行在 Windows AppContainer 隔离目录内，无网络能力且不继承用户密钥环境' : '未启用，需要用户主动打开隔离脚本开关'}。可用依赖：${Object.entries(options.execution.dependencies).filter(([, value]) => value.available).map(([name]) => name).join('、') || '未检测到'}。\n${formatSkillsForSystemPrompt(options.execution.skills)}` : '');
+  const initialSystemPrompt = nativeToolPrompt(options.systemPrompt) + '\n\n【固定计算分工】查项目最贵/最便宜/Top N 用 query_project_bom(view=rank, metric=unit_cost或extended_cost, limit=N)，均价/极值/总额用 summary，模块/类别汇总用 group。已给项目名称或代号时直接查，无需先列项目。排序、求和、均值、占比由工具完成，不分页读取后口算，不再调用 calc 重算；拿到充分证据立即回答，缺项和并列要说明。\n【原生工具模式】当前运行在 Pi 原生工具模式。必须通过提供的原生 function/tool 调用工具；不要在正文输出伪造 JSON 调用标记。工具返回后再继续回答。常驻业务工具不足时，先调用 discover_tools(query, domains)；它会返回匹配工具的参数 schema 并自动激活，下一轮再调用对应业务工具。也可显式调用 activate_tools(tool_ids)。发现提示不是权限判定，写工具仍必须经过用户明确授权和现有确认门禁。' + (options.execution ? `\n\n【表格分工】Excel/CSV 金额核对、汇总、对比优先 analyze_spreadsheet：inspect 查看少量表头和样例，再明确列、明细行范围和计价口径，用 calculate 批量处理。范围读取用 read(path,sheet,range)，通用筛选/分组/均值/极值用 aggregate(range,filters?,groupBy?,metrics)，inspect/read 返回真实 sha256。编辑原表用 write_excel.edit_source={file_name,sha256,patches:[{sheet,range,values}]}，与 sheets/quote_review 互斥，另存副本保留图表样式和多工作表；公式用 {formula:本地公式}，未知不补零，生成公式须 Excel 重算。禁止逐行口算或为固定计算逐页读取全表；结果文件是证据，只有需要解释具体异常才续读。不要对相同文件和参数重复计算。模型负责列识别、归类、异常解释；不确定的映射先核实，不得猜测。\n【任务文件与图表】分析比较时可使用 render_analysis_chart 生成图表，不必等待用户说出工具名称。不得虚构数字；Skills 可通过 read 按需读取。任务目录：${options.execution.workspace}。文件工具仅允许访问此目录；命令执行${options.execution.shellEnabled ? '已授权，运行在 Windows AppContainer 隔离目录内，无网络能力且不继承用户密钥环境' : '未启用，需要用户主动打开隔离脚本开关'}。可用依赖：${Object.entries(options.execution.dependencies).filter(([, value]) => value.available).map(([name]) => name).join('、') || '未检测到'}。\n${formatSkillsForSystemPrompt(options.execution.skills)}` : '');
   const host = PiTaskHost.create(options.runId || crypto.randomUUID(), {
     streamFn: createAiGatewayStream({
       baseUrl: options.baseUrl,
@@ -484,6 +640,8 @@ export async function runPiAgent(options: PiRunOptions): Promise<{ finalText: st
        model: piModel, thinkingLevel: options.think === false ? 'off' : 'medium', tools: initialAgentTools, messages: options.agentMessages || historyMessages(options.history || []),
     },
     beforeToolCall: async ({ toolCall }) => {
+      if (options.toolAllowlist && !isDiscoveryTool(toolCall.name) && !allowedBusiness(toolCall.name) && !options.toolAllowlist.native.includes(toolCall.name)) return { block: true, reason: '只读子任务没有此工具权限；未执行。', terminate: true };
+      if (options.limits && (round > options.limits.rounds || metrics.toolCalls >= options.limits.toolCalls)) return { block: true, reason: '只读子任务达到工具预算，已停止。', terminate: true };
        if (finishing) return { block: true, reason: '结论收尾阶段不允许再次执行工具。', terminate: true };
        if (options.signal?.aborted) return { block: true, reason: '任务已取消，未执行工具。', terminate: true };
        if (checkpointError) return { block: true, reason: '会话保存失败，已停止工具执行，请核对上次操作结果。', terminate: true };
@@ -527,7 +685,7 @@ export async function runPiAgent(options: PiRunOptions): Promise<{ finalText: st
       }
       await options.onRawMessage?.(durableMessage);
     }
-    if (event.type === 'turn_start') { modelStartedAt = performance.now(); round++; options.onEvent?.onRoundStart?.(round); }
+    if (event.type === 'turn_start') { modelStartedAt = performance.now(); round++; if (options.limits && round > options.limits.rounds) { roundLimitReached = true; agent.abort(); } options.onEvent?.onRoundStart?.(round); }
     if (event.type === 'tool_execution_start') {
       metrics.toolCalls++; metrics.firstToolMs ??= performance.now() - startedAt;
       toolStartedAt.set(event.toolCallId, performance.now());
@@ -539,6 +697,12 @@ export async function runPiAgent(options: PiRunOptions): Promise<{ finalText: st
     if (event.type === 'tool_execution_end' && executionTools.some(t => t.name === event.toolName)) {
       const output = contentText(event.result.content || []);
       options.onEvent?.onToolResult?.(event.toolName, toolArgs.get(event.toolCallId), !event.isError, output, undefined, event.toolCallId);
+      toolArgs.delete(event.toolCallId);
+    }
+    if (event.type === 'tool_execution_end' && !selected.has(event.toolName) && !executionTools.some(t => t.name === event.toolName)) {
+      const text = `工具没有本轮调用权限，未执行：${event.toolName}。\n${contentText(event.result.content || [])}`;
+      options.onEvent?.onToolResult?.(event.toolName, toolArgs.get(event.toolCallId), false, text,
+        { ok: false, summary: text, data: { writeStatus: 'blocked' }, evidence: [], warnings: [], freshness: '本轮调用目录' }, event.toolCallId);
       toolArgs.delete(event.toolCallId);
     }
     if (event.type === 'message_update') {
@@ -566,6 +730,9 @@ export async function runPiAgent(options: PiRunOptions): Promise<{ finalText: st
       }
       try {
         await host.prompt(input, images);
+      } catch (error) {
+        if (roundLimitReached) throw new Error(`只读子任务达到 ${options.limits?.rounds} 轮预算，已停止；已读取的原始证据仍保留。`);
+        throw error;
       } finally {
         pendingPromptSource = undefined;
       }
@@ -636,5 +803,11 @@ export async function runPiAgent(options: PiRunOptions): Promise<{ finalText: st
 export { schemaFor };
 
 export function createPiNativeTool(execution: PiExecutionContext, name: string): AgentTool | undefined {
-  return nativeExecutionTools(execution, undefined, undefined, createResultStore(execution)).find(tool => tool.name === name);
+  const tool = nativeExecutionTools(execution, undefined, undefined, createResultStore(execution)).find(tool => tool.name === name);
+  const schema = tool && { ...tool.parameters, additionalProperties: false };
+  return tool && { ...tool, execute: async (callId, args, signal, onUpdate) => {
+    // Direct DSH bridge calls do not pass through the Pi SDK's schema validation.
+    if (!Value.Check(schema!, args)) throw new Error(`任务工具 ${name} 参数无效：${Value.Errors(schema!, args).map(error => `${error.instancePath || '/'} ${error.message}`).join('；')}。请按工具说明核对字段类型和范围后重试；文件未修改。`);
+    return tool.execute(callId, args, signal, onUpdate);
+  } };
 }

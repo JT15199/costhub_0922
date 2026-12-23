@@ -1,4 +1,5 @@
-import { Alert } from 'antd';
+import { Alert } from '../../uiFeedback';
+
 
 export default function DataGapCard({ gaps }: { gaps: string[] }) {
   if (!gaps.length) return null;

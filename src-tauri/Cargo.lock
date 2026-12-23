@@ -677,6 +677,7 @@ version = "2.3.19"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "flate2",
  "futures-util",
  "log",
  "reqwest 0.12.28",

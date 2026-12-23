@@ -26,8 +26,15 @@ export function normalizeSearchEndpoint(nameOrUrl: string, rawBaseUrl = ''): str
   if (!url && kind === 'tavily') url = 'https://api.tavily.com/search';
   if (!url && kind === 'bing') url = 'https://api.bing.microsoft.com/v7.0/search';
   if (!url && kind === 'serper') url = 'https://google.serper.dev/search';
-  if (kind === 'serper' && url && !url.includes('/search')) url += '/search';
+  if (kind === 'serper' && url && !/\/(search|news)(?:[?#]|$)/.test(url)) url += '/search';
   return url;
+}
+
+/** 仅 Serper 官方固定新闻端点；同样走完整 URL、正文审批与审计。 */
+export function serperNewsSearchEndpoint(endpoint: string): string {
+  const url = new URL(endpoint);
+  if (url.hostname === 'google.serper.dev' && url.pathname === '/search') url.pathname = '/news';
+  return url.toString();
 }
 
 export function buildSearchRequest(kind: SearchProviderKind, baseUrl: string, query: string): SearchRequest {
@@ -38,46 +45,46 @@ export function buildSearchRequest(kind: SearchProviderKind, baseUrl: string, qu
       return {
         method: 'POST',
         url: url || 'https://api.tavily.com/search',
-        body: JSON.stringify({ query: q, search_depth: 'basic', max_results: 8, include_answer: false }),
+        body: JSON.stringify({ query: q, search_depth: 'advanced', max_results: 20, include_answer: false, include_raw_content: 'markdown', include_published_date: true }),
       };
     case 'serper': {
       let finalUrl = url || 'https://google.serper.dev/search';
-      if (!finalUrl.includes('/search')) finalUrl = `${finalUrl.replace(/\/+$/, '')}/search`;
+      if (!/\/(search|news)(?:[?#]|$)/.test(finalUrl)) finalUrl = `${finalUrl.replace(/\/+$/, '')}/search`;
       return {
         method: 'POST',
         url: finalUrl,
-        body: JSON.stringify({ q, num: 8, gl: 'cn', hl: 'zh-CN', tbs: 'qdr:m3' }),
+        body: JSON.stringify({ q, num: 20, gl: 'cn', hl: 'zh-CN', ...(new URL(finalUrl).pathname === '/news' ? { tbs: 'qdr:m3' } : {}) }),
       };
     }
     case 'bing':
       return {
         method: 'GET',
-        url: `${url || 'https://api.bing.microsoft.com/v7.0/search'}?q=${encodeURIComponent(q)}&count=8&mkt=zh-CN&freshness=Month`,
+        url: `${url || 'https://api.bing.microsoft.com/v7.0/search'}?q=${encodeURIComponent(q)}&count=20&mkt=zh-CN`,
         body: null,
       };
     case 'brave':
       return {
         method: 'GET',
-        url: `${url || 'https://api.search.brave.com/res/v1/web/search'}?q=${encodeURIComponent(q)}&count=8&search_lang=zh-hans&freshness=pm`,
+        url: `${url || 'https://api.search.brave.com/res/v1/web/search'}?q=${encodeURIComponent(q)}&count=20&search_lang=zh-hans&extra_snippets=true`,
         body: null,
       };
     case 'bocha':
       return {
         method: 'POST',
         url: url || 'https://api.bochaai.com/v1/web-search',
-        body: JSON.stringify({ query: q, freshness: 'oneMonth', summary: true, count: 8 }),
+        body: JSON.stringify({ query: q, freshness: 'noLimit', summary: true, count: 20 }),
       };
     case 'searchapi':
       return {
         method: 'GET',
-        url: `${url || 'https://www.searchapi.io/api/v1/search'}?engine=google&q=${encodeURIComponent(q)}`,
+        url: `${url || 'https://www.searchapi.io/api/v1/search'}?engine=google&q=${encodeURIComponent(q)}&num=20`,
         body: null,
       };
     case 'exa':
       return {
         method: 'POST',
         url: url || 'https://api.exa.ai/search',
-        body: JSON.stringify({ query: q, numResults: 8, type: 'auto', contents: { text: { maxCharacters: 500 } } }),
+        body: JSON.stringify({ query: q, numResults: 20, type: 'auto', contents: { text: { maxCharacters: 6000 } } }),
       };
     default:
       return { method: 'POST', url: url || '', body: JSON.stringify({ query: q }) };

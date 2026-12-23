@@ -1,17 +1,16 @@
-import SupplierResourcePool, { SupplierNameInput } from '../components/SupplierResourcePool';
+import { formatMoney } from '../formatMoney';
+import { Alert, message, validateForm } from '../uiFeedback';
+import SupplierResourcePool, { SupplierNameInput,SupplierLocationFields } from '../components/SupplierResourcePool';
 import { lazy, Suspense, useState, useEffect, useMemo } from 'react';
-import { EmojiIcon } from '../iconMap';
-import { Alert, Card, Button, Input, Select, Tag, Space, Modal, Form, message, Tabs, Row, Col, Statistic, Table, Popconfirm, Empty, InputNumber, Radio, Upload, Spin, Checkbox } from 'antd';
-import { ShopOutlined, AppstoreOutlined, UnorderedListOutlined, EditOutlined, DeleteOutlined, HistoryOutlined, HomeOutlined, BuildOutlined, ToolOutlined, BarChartOutlined, SearchOutlined, CameraOutlined } from '@ant-design/icons';
-import ReactECharts from 'echarts-for-react/esm/core';
-import echarts from '../echartsSetup';
+import { Card, Button, Input, Select, Tag, Space, Modal, Form, Tabs, Row, Col, Popconfirm, Empty, InputNumber, Radio, Upload, Spin, Checkbox } from 'antd';
+import { ShopOutlined, AppstoreOutlined, UnorderedListOutlined, EditOutlined, DeleteOutlined, HistoryOutlined, HomeOutlined, BuildOutlined, ToolOutlined, CameraOutlined } from '@ant-design/icons';
 import { getAllPartSuppliers, getParts, addPartSupplier, updatePartSupplier, deletePartSupplier, getSupplierPriceHistory, getProjects, getProjectSuppliers, getProjectSupplierPriceHistory, getSupplierProfiles, saveSupplierProfile, getSupplierSites, saveSupplierSite, deleteSupplierSite, getSupplierCategoryMap, getSupplierCategories } from '../db';
 import { getCategoryColor } from '../constants';
-import { CHART_COLORS, barGradient, chartAxisStyle, chartGrid, chartSplitLine, chartTextColor, chartTextMuted, chartTooltip } from '../chartTheme';
 import DataTable from '../components/DataTable';
 import SupplierProjectPanel from '../components/SupplierProjectPanel';
 import { supplierLocationFromProfile } from '../components/supplierLocation';
 import type { PartSupplier, ProjectSupplier } from '../types';
+import {getCurrentSupplierQuotes} from '../db/suppliers';
 
 const ChinaSupplierMap = lazy(() => import('../components/ChinaSupplierMap'));
 
@@ -45,7 +44,7 @@ export function summarizePartSupplierCoverage(parts: any[], relations: PartSuppl
 
 export default function SupplierManagement() {
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTab] = useState('list');
   const [supplierType, setSupplierType] = useState<'part' | 'project'>('part'); // 器件供应商 or 整机供应商
 
   // 筛选条件
@@ -77,6 +76,7 @@ export default function SupplierManagement() {
 
   // 整机供应商数据
   const [projectSuppliers, setProjectSuppliers] = useState<ProjectSupplier[]>([]);
+  const [currentQuotes,setCurrentQuotes]=useState<Awaited<ReturnType<typeof getCurrentSupplierQuotes>>>([]);
   const [allProjects, setAllProjects] = useState<any[]>([]);
 
   // 详情弹窗
@@ -93,8 +93,6 @@ export default function SupplierManagement() {
   const [priceHistoryOpen, setPriceHistoryOpen] = useState(false);
   const [priceHistory, setPriceHistory] = useState<any[]>([]);
 
-  // 供应商对比选择
-  const [selectedSuppliers, setSelectedSuppliers] = useState<string[]>([]);
   // 供应商品类（用户可自定义，2026-09-21）：品类字典 + 供应商↔品类映射 + 地图品类筛选 + 项目情况弹窗
   const [categoryMap, setCategoryMap] = useState<Record<string, string[]>>({});
   const [categoryDict, setCategoryDict] = useState<string[]>([]);
@@ -107,7 +105,7 @@ export default function SupplierManagement() {
 
   // AI 数据工程联动：切回页面或资源池档案发生变化时自动刷新。
   useEffect(() => {
-    const h = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.page === 'supplierManagement') { loadData(); } };
+    const h = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.page === 'supplierManagement' || d?.page==='suppliers') { loadData(); } };
     const onSuppliersChanged = () => { void loadData(); };
     window.addEventListener('app-page-active', h);
     window.addEventListener('costhub-suppliers-changed', onSuppliersChanged);
@@ -115,7 +113,7 @@ export default function SupplierManagement() {
       window.removeEventListener('app-page-active', h);
       window.removeEventListener('costhub-suppliers-changed', onSuppliersChanged);
     };
-  }, []);
+  }, [supplierType]);
 
   const loadData = async () => {
     setLoading(true);
@@ -169,6 +167,7 @@ export default function SupplierManagement() {
           allProjectSuppliers.push(...suppliers);
         }
                 setProjectSuppliers(allProjectSuppliers);
+                setCurrentQuotes(await getCurrentSupplierQuotes());
       }
     } catch (e) {
       console.error('Error loading supplier data:', e);
@@ -284,7 +283,7 @@ export default function SupplierManagement() {
   const saveProfileLocation = async () => {
     if (!profileTarget) return;
     try {
-      const values = await profileForm.validateFields();
+      const values = await validateForm(profileForm); if (!values) return;
       await saveSupplierSite({ supplier_name: profileTarget, id: profileSiteId || undefined, ...values });
       message.success(profileSiteId ? '厂家地址已更新' : '厂家地址已新增');
       setProfileModalOpen(false);
@@ -316,7 +315,7 @@ export default function SupplierManagement() {
   // 保存供应商关系
   const saveRelation = async () => {
     try {
-      const values = await form.validateFields();
+      const values = await validateForm(form); if (!values) return;
 
       if (editingRelation) {
         // 更新
@@ -400,7 +399,7 @@ export default function SupplierManagement() {
     .filter(Boolean);
 
   // 整机供应商列表数据
-  const projectSupplierListData = projectSuppliers
+  const projectSupplierListData = [...currentQuotes.filter(row=>(!supplierFilter || row.supplierName===supplierFilter) && (!searchText || `${row.projectName} ${row.projectCode} ${row.config}`.toLowerCase().includes(searchText.toLowerCase()))).map(row=>({id:`quote:${row.projectId}:${row.config}`,projectId:row.projectId,projectCategory:row.projectCategory,projectCode:row.projectCode,projectName:row.projectName,supplierName:row.supplierName,quotedPrice:row.price,config:row.config,quoteDate:row.quotedAt,isQuote:true,shareRatio:null,isActive:1,supplierId:null})),...projectSuppliers.filter(s=>!currentQuotes.some(row=>row.projectId===s.project_id && row.supplierName===s.supplier_name))
     .map(s => {
       const project = allProjects.find(p => p.id === s.project_id);
       if (!project) return null;
@@ -410,6 +409,9 @@ export default function SupplierManagement() {
 
       return {
         id: s.id,
+        projectId:s.project_id,
+        config:'基础配置',quoteDate:'',isQuote:false,
+        projectCategory: project.category || project.product_category || '整机',
         projectCode: project.code,
         projectName: project.name,
         supplierName: s.supplier_name,
@@ -419,18 +421,11 @@ export default function SupplierManagement() {
         supplierId: s.id
       };
     })
-    .filter(Boolean);
-
-  const visibleParts = allParts.filter((part: any) => {
-    if (mainCatFilter && part.main_category !== mainCatFilter) return false;
-    if (subCatFilter && part.sub_category !== subCatFilter) return false;
-    if (searchText && !String(part.name || '').toLowerCase().includes(searchText.toLowerCase())) return false;
-    return true;
-  });
+    .filter(Boolean)];
 
   const mapSuppliers = supplierType === 'part' ? categoryMatchedSupplierMap : [...new Set(projectSupplierListData.map(row => row!.supplierName))].filter(supplierName => !mapCategoryFilter || (categoryMap[supplierName] || []).includes(mapCategoryFilter)).map(supplierName => ({
     supplierName,
-    partCount: new Set(projectSuppliers.filter(row => row.supplier_name === supplierName).map(row => row.project_id)).size,
+    partCount: new Set(projectSupplierListData.filter(row => row!.supplierName === supplierName).map(row => row!.projectId)).size,
   }));
   const supplierMapPoints = useMemo(() => {
     const base = mapSuppliers.map(supplier => ({
@@ -463,131 +458,6 @@ export default function SupplierManagement() {
     return [...base, ...poolOnly];
   }, [mapSuppliers, profiles, supplierSites]);
 
-  const partOverview = useMemo(() => {
-    const coverage = summarizePartSupplierCoverage(visibleParts, allSuppliers.filter(row => !supplierFilter || String(row.supplier_name || '').trim() === supplierFilter));
-    const supplierRows = filteredSupplierMap
-      .map(supplier => {
-        const activeParts = supplier.parts.filter(part => {
-          const relation = allSuppliers.find(s => s.id === part.supplierId);
-          return relation?.is_active !== 0;
-        });
-        return {
-          name: supplier.supplierName,
-          partCount: activeParts.length,
-          activePartCount: activeParts.length,
-          weightedQuote: activeParts.reduce((sum, part) => {
-            const relation = allSuppliers.find(s => s.id === part.supplierId);
-            return sum + part.price * ((relation?.share_ratio ?? part.shareRatio) / 100);
-          }, 0),
-        };
-      })
-      .sort((a, b) => b.partCount - a.partCount || b.weightedQuote - a.weightedQuote);
-
-    const visiblePartIds = new Set(visibleParts.map((part: any) => part.id));
-    const relationByPart = new Map<number, PartSupplier[]>();
-    coverage.valid.forEach(supplier => {
-      const rows = relationByPart.get(supplier.part_id) || [];
-      rows.push(supplier);
-      relationByPart.set(supplier.part_id, rows);
-    });
-    const singleSourceParts = visibleParts
-      .map((part: any) => ({ part, suppliers: relationByPart.get(part.id) || [] }))
-      .filter(row => row.suppliers.length === 1)
-      .sort((a, b) => (b.suppliers[0]?.price || 0) - (a.suppliers[0]?.price || 0));
-
-    const categoryMap = new Map<string, number>();
-    coverage.valid.forEach(supplier => {
-      const part = allParts.find((item: any) => item.id === supplier.part_id);
-      if (!part || !visiblePartIds.has(part.id)) return;
-      categoryMap.set(part.main_category || '其他', (categoryMap.get(part.main_category || '其他') || 0) + 1);
-    });
-    const categoryRows = Array.from(categoryMap.entries()).sort((a, b) => b[1] - a[1]);
-    const weightedQuote = coverage.valid
-      .reduce((sum, supplier) => sum + (supplier.price || 0) * ((supplier.share_ratio || 0) / 100), 0);
-
-    return {
-      supplierRows,
-      categoryRows,
-      singleSourceParts,
-      relationCount: coverage.relationCount,
-      activeRelationCount: coverage.relationCount,
-      coveredPartCount: coverage.coveredPartCount,
-      noSourcePartCount: coverage.noSourcePartCount,
-      multiSourcePartCount: coverage.multiSourcePartCount,
-      weightedQuote,
-      singleSourceRate: visibleParts.length ? coverage.singleSourcePartCount / visibleParts.length : 0,
-    };
-  }, [allParts, allSuppliers, filteredSupplierMap, supplierFilter, visibleParts]);
-
-  const projectOverview = useMemo(() => {
-    const rows = (projectSupplierListData as Array<any>).filter(row => String(row.supplierName || '').trim());
-    const supplierRows = Array.from(new Set(rows.map(row => row.supplierName))).map(name => {
-      const supplies = rows.filter(row => row.supplierName === name);
-      const activeSupplies = supplies.filter(row => row.isActive !== 0);
-      return {
-        name,
-        projectCount: new Set(supplies.map(row => row.projectCode)).size,
-        activeCount: activeSupplies.length,
-        avgPrice: supplies.reduce((sum, row) => sum + (row.quotedPrice || 0), 0) / Math.max(supplies.length, 1),
-      };
-    }).sort((a, b) => b.projectCount - a.projectCount || a.avgPrice - b.avgPrice);
-    const projectRows = allProjects
-      .filter(project => !searchText || String(project.name || '').toLowerCase().includes(searchText.toLowerCase()))
-      .map((project: any) => {
-        const quotes = rows.filter(row => row.projectCode === project.code);
-        const prices = quotes.map(row => Number(row.quotedPrice) || 0).filter(price => price > 0);
-        return {
-          code: project.code,
-          name: project.name,
-          quoteCount: quotes.length,
-          minPrice: prices.length ? Math.min(...prices) : 0,
-          maxPrice: prices.length ? Math.max(...prices) : 0,
-        };
-      }).filter(row => row.quoteCount > 0);
-    const activeQuotes = rows.filter(row => row.isActive !== 0).length;
-    const quotedProjects = new Set(rows.map(row => row.projectCode)).size;
-    const avgPrice = rows.length ? rows.reduce((sum, row) => sum + (row.quotedPrice || 0), 0) / rows.length : 0;
-    return { supplierRows, projectRows, activeQuotes, quotedProjects, avgPrice };
-  }, [allProjects, projectSupplierListData, searchText]);
-
-  const partSupplierCoverageOption = useMemo(() => ({
-    animationDuration: 450,
-    grid: chartGrid({ top: 8, right: 26, bottom: 12, left: 92 }),
-    tooltip: { ...chartTooltip('axis'), valueFormatter: (value: number) => `${value} 个器件` },
-    xAxis: { type: 'value', minInterval: 1, ...chartAxisStyle(10), splitLine: { lineStyle: { color: chartSplitLine(), type: 'dashed' } } },
-    yAxis: { type: 'category', inverse: true, data: partOverview.supplierRows.slice(0, 8).map(row => row.name), ...chartAxisStyle(11) },
-    series: [{ type: 'bar', barWidth: 18, data: partOverview.supplierRows.slice(0, 8).map((row, index) => ({ value: row.partCount, itemStyle: { color: barGradient(CHART_COLORS[index % CHART_COLORS.length]), borderRadius: [0, 8, 8, 0] } })), label: { show: true, position: 'right', color: chartTextMuted(), fontSize: 11 } }],
-  }), [partOverview.supplierRows]);
-
-  const partCategoryOption = useMemo(() => ({
-    animationDuration: 450,
-    tooltip: { ...chartTooltip('item'), valueFormatter: (value: number) => `${value} 条报价关系` },
-    legend: { type: 'scroll', bottom: 0, left: 8, right: 8, textStyle: { color: chartTextMuted(), fontSize: 11 } },
-    series: [{ type: 'pie', radius: ['48%', '72%'], center: ['50%', '45%'], avoidLabelOverlap: true, itemStyle: { borderColor: 'rgba(255,255,255,0.85)', borderWidth: 3, borderRadius: 6 }, label: { show: true, formatter: (params: any) => `${params.name}\n${params.percent}%`, color: chartTextColor(), fontSize: 11 }, data: partOverview.categoryRows.map(([name, value], index) => ({ name, value, itemStyle: { color: CHART_COLORS[index % CHART_COLORS.length] } })) }],
-  }), [partOverview.categoryRows]);
-
-  const projectCoverageOption = useMemo(() => ({
-    animationDuration: 450,
-    grid: chartGrid({ top: 8, right: 26, bottom: 30, left: 92 }),
-    tooltip: { ...chartTooltip('axis'), valueFormatter: (value: number) => `${value} 个项目` },
-    xAxis: { type: 'value', minInterval: 1, ...chartAxisStyle(10), splitLine: { lineStyle: { color: chartSplitLine(), type: 'dashed' } } },
-    yAxis: { type: 'category', inverse: true, data: projectOverview.supplierRows.slice(0, 8).map(row => row.name), ...chartAxisStyle(11) },
-    series: [{ type: 'bar', barWidth: 18, data: projectOverview.supplierRows.slice(0, 8).map((row, index) => ({ value: row.projectCount, itemStyle: { color: barGradient(CHART_COLORS[index % CHART_COLORS.length]), borderRadius: [0, 8, 8, 0] } })), label: { show: true, position: 'right', color: chartTextMuted(), fontSize: 11 } }],
-  }), [projectOverview.supplierRows]);
-
-  const projectQuoteOption = useMemo(() => ({
-    animationDuration: 450,
-    grid: chartGrid({ top: 30, right: 20, bottom: 50, left: 68 }),
-    tooltip: { ...chartTooltip('axis'), valueFormatter: (value: number) => `¥${Number(value).toFixed(2)}` },
-    legend: { top: 0, right: 4, textStyle: { color: chartTextMuted(), fontSize: 11 } },
-    xAxis: { type: 'category', data: projectOverview.projectRows.slice(0, 8).map(row => row.code), ...chartAxisStyle(10, { rotate: 24 }) },
-    yAxis: { type: 'value', name: '整机报价', ...chartAxisStyle(10), axisLabel: { color: chartTextMuted(), fontSize: 10, formatter: (value: number) => `¥${Math.round(value)}` } },
-    series: [
-      { name: '最低报价', type: 'bar', barGap: '10%', barWidth: 18, data: projectOverview.projectRows.slice(0, 8).map(row => row.minPrice), itemStyle: { color: barGradient('#34C759'), borderRadius: [6, 6, 0, 0] } },
-      { name: '最高报价', type: 'bar', barWidth: 18, data: projectOverview.projectRows.slice(0, 8).map(row => row.maxPrice), itemStyle: { color: barGradient('#0A84FF'), borderRadius: [6, 6, 0, 0] } },
-    ],
-  }), [projectOverview.projectRows]);
-
   return (
     <div style={{ padding: 20 }}>
       <div style={{ marginBottom: 20, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -606,7 +476,7 @@ export default function SupplierManagement() {
             <div>
               <b style={{ color: '#0C4A6E' }}>整机供应商（ODM）</b>：指承接整机生产制造的 ODM 工厂，可能提供<b>部分物料或全部物料</b>（含整机 BOM、结构件、组装等）。
               <div style={{ marginTop: 2 }}>
-                添加方式：在<b>「项目管理」→ 项目详情 → 报价与定点 → 供应商定点</b>标签页中为该项目的 ODM 工厂录入报价与份额，此处自动汇总展示。
+                在项目中导入报价并选择供应商后，招标报价按配置自动同步到这里；摸底及历轮原稿见供应商资料里的「供应与报价」。份额可按需维护。
               </div>
             </div>
           </div>
@@ -679,7 +549,7 @@ export default function SupplierManagement() {
                 value={supplierFilter || undefined}
                 onChange={v => setSupplierFilter(v || '')}
               >
-                {Array.from(new Set(projectSuppliers.map(s => s.supplier_name))).map(name => (
+                {Array.from(new Set([...projectSuppliers.map(s => s.supplier_name),...currentQuotes.map(row=>row.supplierName)])).map(name => (
                   <Select.Option key={name} value={name}>{name}</Select.Option>
                 ))}
               </Select>
@@ -701,120 +571,12 @@ export default function SupplierManagement() {
       )}
 
       {/* 标签页 */}
+      <p style={{ color: 'var(--color-text-secondary)' }}>只维护关键物料或整机供应关系即可，未录入供应商的物料不视为缺失。这里查看品类、供应商、供应内容和报价。</p>
       <Tabs
         activeKey={activeTab}
         onChange={setActiveTab}
         items={[
           { key: 'resources', label: '供应商资源池', children: <SupplierResourcePool /> },
-          {
-            key: 'overview',
-            label: <span><BarChartOutlined /> 供应商看板</span>,
-            children: supplierType === 'part' ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                <Card size="small" style={{ background: 'linear-gradient(135deg, rgba(10,132,255,0.08), rgba(94,92,230,0.04))' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
-                    <div>
-                      <div style={{ color: '#1D4ED8', fontSize: 12, fontWeight: 700, letterSpacing: 1 }}>SUPPLIER CONTROL ROOM</div>
-                      <h3 style={{ margin: '4px 0 2px', fontSize: 22 }}>器件供应商决策看板</h3>
-                      <div style={{ color: chartTextMuted(), fontSize: 13 }}>先看供货覆盖，再看单一来源风险与加权报价贡献。数据口径：当前供应商关系快照。</div>
-                    </div>
-                    <Button onClick={() => setActiveTab('list')}>查看明细</Button>
-                  </div>
-                </Card>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
-                  {[
-                    { title: '供应商数', value: partOverview.supplierRows.length, suffix: '家', color: '#1D4ED8' },
-                    { title: '覆盖器件', value: partOverview.coveredPartCount, suffix: ` / ${visibleParts.length}`, color: '#5E5CE6' },
-                    { title: '报价关系', value: partOverview.relationCount, suffix: '条', color: '#0891B2' },
-                    { title: '单一来源率', value: `${(partOverview.singleSourceRate * 100).toFixed(1)}%`, suffix: '', color: partOverview.singleSourceRate > 0.5 ? '#D97706' : '#16A34A' },
-                    { title: '多来源器件', value: partOverview.multiSourcePartCount, suffix: '个', color: '#0F766E' },
-                    { title: '无有效来源', value: partOverview.noSourcePartCount, suffix: '个', color: partOverview.noSourcePartCount ? '#DC2626' : '#16A34A' },
-                  ].map(item => (
-                    <Card key={item.title} size="small" style={{ borderTop: `3px solid ${item.color}` }}>
-                      <Statistic title={item.title} value={item.value} suffix={item.suffix} valueStyle={{ color: item.color, fontSize: 22, fontWeight: 700 }} />
-                    </Card>
-                  ))}
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
-                  <Card size="small" title="供应商供货覆盖" extra={<span style={{ color: chartTextMuted(), fontSize: 12 }}>按器件关系数 Top 8</span>}>
-                    {partOverview.supplierRows.length ? <ReactECharts echarts={echarts} option={partSupplierCoverageOption} style={{ height: 280 }} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无供应商关系" />}
-                  </Card>
-                  <Card size="small" title="报价关系结构" extra={<span style={{ color: chartTextMuted(), fontSize: 12 }}>按器件大类</span>}>
-                    {partOverview.categoryRows.length ? <ReactECharts echarts={echarts} option={partCategoryOption} style={{ height: 280 }} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无报价关系" />}
-                  </Card>
-                </div>
-
-                <Card size="small" title="优先处理：单一来源器件" extra={<span style={{ color: '#B45309', fontSize: 12 }}>建议补充第二供应商或核验报价</span>}>
-                  {partOverview.singleSourceParts.length ? (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
-                      {partOverview.singleSourceParts.slice(0, 6).map(({ part, suppliers }) => (
-                        <div key={part.id} style={{ border: '1px solid rgba(217,119,6,0.22)', borderRadius: 10, padding: '12px 14px', background: 'rgba(255,247,237,0.72)' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}>
-                            <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{part.name}</span>
-                            <Tag color="warning">单一来源</Tag>
-                          </div>
-                          <div style={{ marginTop: 8, display: 'flex', justifyContent: 'space-between', color: chartTextMuted(), fontSize: 12 }}>
-                            <span>{suppliers[0]?.supplier_name || '未命名供应商'}</span>
-                            <strong style={{ color: '#B45309' }}>¥{Number(suppliers[0]?.price || 0).toFixed(2)}</strong>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前筛选下暂无单一来源器件" />}
-                </Card>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                <Card size="small" style={{ background: 'linear-gradient(135deg, rgba(3,105,161,0.08), rgba(10,132,255,0.04))' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
-                    <div>
-                      <div style={{ color: '#0369A1', fontSize: 12, fontWeight: 700, letterSpacing: 1 }}>ODM SUPPLIER CONTROL ROOM</div>
-                      <h3 style={{ margin: '4px 0 2px', fontSize: 22 }}>整机供应商决策看板</h3>
-                      <div style={{ color: chartTextMuted(), fontSize: 13 }}>用项目覆盖和报价区间识别 ODM 选择空间。数据口径：当前项目整机报价快照。</div>
-                    </div>
-                    <Button onClick={() => setActiveTab('list')}>查看报价明细</Button>
-                  </div>
-                </Card>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12 }}>
-                  {[
-                    { title: 'ODM供应商数', value: projectOverview.supplierRows.length, suffix: '家', color: '#0369A1' },
-                    { title: '有报价项目', value: projectOverview.quotedProjects, suffix: ` / ${allProjects.length}`, color: '#5E5CE6' },
-                    { title: '启用报价', value: projectOverview.activeQuotes, suffix: '条', color: '#16A34A' },
-                    { title: '平均整机报价', value: `¥${projectOverview.avgPrice.toFixed(2)}`, suffix: '', color: '#0F766E' },
-                  ].map(item => (
-                    <Card key={item.title} size="small" style={{ borderTop: `3px solid ${item.color}` }}>
-                      <Statistic title={item.title} value={item.value} suffix={item.suffix} valueStyle={{ color: item.color, fontSize: 22, fontWeight: 700 }} />
-                    </Card>
-                  ))}
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
-                  <Card size="small" title="ODM 项目覆盖" extra={<span style={{ color: chartTextMuted(), fontSize: 12 }}>按承接项目数 Top 8</span>}>
-                    {projectOverview.supplierRows.length ? <ReactECharts echarts={echarts} option={projectCoverageOption} style={{ height: 280 }} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无 ODM 报价" />}
-                  </Card>
-                  <Card size="small" title="项目报价区间" extra={<span style={{ color: chartTextMuted(), fontSize: 12 }}>最低 / 最高报价</span>}>
-                    {projectOverview.projectRows.length ? <ReactECharts echarts={echarts} option={projectQuoteOption} style={{ height: 280 }} /> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无项目报价" />}
-                  </Card>
-                </div>
-
-                <Card size="small" title="需要补报价的项目" extra={<span style={{ color: '#B45309', fontSize: 12 }}>只有 1 家 ODM 报价，谈价空间有限</span>}>
-                  {projectOverview.projectRows.filter(row => row.quoteCount === 1).length ? (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
-                      {projectOverview.projectRows.filter(row => row.quoteCount === 1).slice(0, 6).map(row => (
-                        <div key={row.code} style={{ border: '1px solid rgba(217,119,6,0.22)', borderRadius: 10, padding: '12px 14px', background: 'rgba(255,247,237,0.72)' }}>
-                          <div style={{ fontWeight: 600 }}>{row.code} · {row.name}</div>
-                          <div style={{ marginTop: 6, color: '#B45309', fontSize: 12 }}>当前仅 1 家供应商报价，报价 ¥{row.minPrice.toFixed(2)}</div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前没有单一 ODM 报价项目" />}
-                </Card>
-              </div>
-            )
-          },
           {
             key: 'map',
             label: <span><AppstoreOutlined /> 供应商地图</span>,
@@ -928,11 +690,6 @@ export default function SupplierManagement() {
                                           <ShopOutlined style={{ marginRight: 4 }} />{supplier.supplierName}
                                         </div>
                                       </div>
-                                      <Statistic
-                                        value={supplier.partCount}
-                                        suffix="个器件"
-                                        valueStyle={{ fontSize: 18 }}
-                                      />
                                       <div style={{ marginTop: 10, fontSize: 11, color: '#888' }}>
                                         <div style={{ marginBottom: 4, color: '#0369A1' }}>
                                           厂家地点：{supplierSites[supplier.supplierName]?.length || (profiles[supplier.supplierName] ? 1 : 0)} 个 · <Button type="link" size="small" onClick={(e) => { e.stopPropagation(); openProfileModal(supplier.supplierName); }} style={{ padding: 0, height: 'auto', fontSize: 11 }}>维护地址</Button>
@@ -968,13 +725,14 @@ export default function SupplierManagement() {
                 </Suspense>
                 {(() => {
                   // 整机供应商：按供应商分组
-                  const groupedBySupplier: Record<string, Array<{ projectCode: string; projectName: string; quotedPrice: number; shareRatio: number; isActive: number; supplierId: number }>> = {};
+                  const groupedBySupplier: Record<string, Array<{id:string|number;config:string;projectCode: string; projectName: string; quotedPrice: number; shareRatio: number|null; isActive: number; supplierId: number|null }>> = {};
 
                   projectSupplierListData.forEach((item: any) => {
                     if (!groupedBySupplier[item.supplierName]) {
                       groupedBySupplier[item.supplierName] = [];
                     }
                     groupedBySupplier[item.supplierName].push({
+                      id:item.id,config:item.config,
                       projectCode: item.projectCode,
                       projectName: item.projectName,
                       quotedPrice: item.quotedPrice,
@@ -989,8 +747,6 @@ export default function SupplierManagement() {
                   ) : (
                     <Row gutter={[16, 16]}>
                       {Object.entries(groupedBySupplier).map(([supplierName, projects]) => {
-                        const totalProjects = projects.length;
-                        const avgPrice = projects.reduce((sum, p) => sum + p.quotedPrice, 0) / totalProjects;
 
                         return (
                           <Col key={supplierName} xs={24} sm={12} md={8} lg={6}>
@@ -999,17 +755,10 @@ export default function SupplierManagement() {
                               size="small"
                               style={{ height: '100%' }}
                             >
-                              <Statistic
-                                title={<div style={{ fontSize: 14, fontWeight: 600 }}><BuildOutlined /> {supplierName} <Tag color="blue" style={{ fontSize: 9, marginLeft: 4 }}>ODM</Tag></div>}
-                                value={totalProjects}
-                                suffix="个项目"
-                                valueStyle={{ fontSize: 18 }}
-                              />
-                              <div style={{ marginTop: 10, fontSize: 12, color: '#666' }}>
-                                平均整机报价：¥{avgPrice.toFixed(2)}
-                              </div>
+                              <strong><BuildOutlined /> {supplierName} <Tag color="blue">ODM</Tag></strong>
+                              <div style={{ marginTop: 10 }}>{projects.map(p => <div key={p.id}>{p.projectCode} · {p.config} · ¥{formatMoney(p.quotedPrice)}</div>)}</div>
                               <div style={{ marginTop: 8, fontSize: 11, color: '#888' }}>
-                                承接项目：{projects.map(p => p.projectCode).join(', ')}
+                                承接项目：{[...new Set(projects.map(p => p.projectCode))].join(', ')}
                                 <Button type="link" size="small" onClick={() => openProfileModal(supplierName)}>厂家地址</Button>
                               </div>
                               <div style={{ marginTop: 8, fontSize: 11, color: '#0369A1' }}>
@@ -1027,7 +776,7 @@ export default function SupplierManagement() {
           },
           {
             key: 'list',
-            label: <span><UnorderedListOutlined /> 详细列表</span>,
+            label: <span><UnorderedListOutlined /> 供应与报价</span>,
             children: supplierType === 'part' ? (
               <div className="supplier-detail-list">
                 <DataTable tableId="sup_detail"
@@ -1042,8 +791,9 @@ export default function SupplierManagement() {
                   { title: '器件名称', dataIndex: 'partName', ellipsis: true },
                   { title: '型号', dataIndex: 'partModel', width: 120, ellipsis: true },
                   { title: '供应商', dataIndex: 'supplierName', width: 120 },
-                  { title: '价格(¥)', dataIndex: 'price', width: 100, align: 'right', render: (v: number) => <span style={{ fontFamily: 'monospace' }}>¥{v.toFixed(2)}</span> },
-                  { title: '份额', dataIndex: 'shareRatio', width: 80, render: (v: number) => `${v}%` },
+                  { title: '供应品类', width: 140, render: (_: unknown, row: any) => (categoryMap[row.supplierName] || []).join('、') || '未标注（可选）' },
+                  { title: '价格(¥)', dataIndex: 'price', width: 100, align: 'right', render: (v: number) => <span style={{ fontFamily: 'monospace' }}>¥{formatMoney(v)}</span> },
+                  { title: '份额（可选）', dataIndex: 'shareRatio', width: 100, render: (v: number) => `${v}%` },
                   { title: '状态', dataIndex: 'isActive', width: 80, render: (v: number) => v ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
                   {
                     title: '操作',
@@ -1073,18 +823,22 @@ export default function SupplierManagement() {
                   loading={loading}
                   pagination={{ pageSize: 8, showSizeChanger: false, hideOnSinglePage: true }}
                   columns={[
+                  { title: '品类', dataIndex: 'projectCategory', width: 100 },
                   { title: '项目代号', dataIndex: 'projectCode', width: 120 },
                   { title: '项目名称', dataIndex: 'projectName', ellipsis: true },
+                  { title: '配置',dataIndex:'config',width:100 },
+                  { title: '报价日期',dataIndex:'quoteDate',width:110,render:(value:string)=>value || '待补' },
                   { title: '供应商', dataIndex: 'supplierName', width: 150 },
-                  { title: '整机报价(¥)', dataIndex: 'quotedPrice', width: 120, align: 'right', render: (v: number) => <span style={{ fontFamily: 'monospace' }}>¥{v.toFixed(2)}</span> },
-                  { title: '份额', dataIndex: 'shareRatio', width: 80, render: (v: number) => `${v}%` },
-                  { title: '状态', dataIndex: 'isActive', width: 80, render: (v: number) => v ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
+                  { title: '供应品类', width: 140, render: (_: unknown, row: any) => (categoryMap[row.supplierName] || []).join('、') || row.projectCategory },
+                  { title: '整机报价(¥)', dataIndex: 'quotedPrice', width: 120, align: 'right', render: (v: number) => <span style={{ fontFamily: 'monospace' }}>¥{formatMoney(v)}</span> },
+                  { title: '份额（可选）', dataIndex: 'shareRatio', width: 100, render: (v: number|null) => v==null?'未设置':`${v}%` },
+                  { title: '状态', dataIndex: 'isActive', width: 100, render: (v: number,row:any) => row.isQuote ? <Tag color="blue">当前招标价</Tag> : v ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
                   {
                     title: '操作',
                     width: 80,
                     render: (_: any, record: any) => (
                       <Space size="small">
-                        <Button type="link" size="small" icon={<HistoryOutlined />} onClick={() => showProjectPriceHistory(record.supplierId)} />
+                        <Button type="link" size="small" icon={<HistoryOutlined />} onClick={() => record.isQuote?showSupplierOverview(record.supplierName):showProjectPriceHistory(record.supplierId)} />
                       </Space>
                     )
                   }
@@ -1093,383 +847,6 @@ export default function SupplierManagement() {
               </div>
             )
           },
-          supplierType === 'part' ? {
-            key: 'stats',
-            label: <span><BarChartOutlined /> 数据统计</span>,
-            children: (
-              <div>
-                <Row gutter={[16, 16]}>
-                  {/* 供应商排行榜 */}
-                  <Col xs={24} lg={12}>
-                    <Card title="供应商排行榜（按供货数量）" size="small">
-                      <DataTable tableId="sup_rank"
-                        dataSource={Array.from(new Set(allSuppliers.map(s => s.supplier_name)))
-                          .map(name => {
-                            const supplies = allSuppliers.filter(s => s.supplier_name === name);
-                            const totalAmount = supplies.reduce((sum, s) => sum + (s.price || 0) * (s.share_ratio || 0) / 100, 0);
-                            return {
-                              name,
-                              count: supplies.length,
-                              totalAmount,
-                              avgPrice: totalAmount / supplies.length
-                            };
-                          })
-                          .sort((a, b) => b.count - a.count)
-                          .slice(0, 10)}
-                        rowKey="name"
-                        size="small"
-                        pagination={false}
-                        columns={[
-                          { title: '排名', width: 60, render: (_: any, __: any, index: number) => index + 1 },
-                          { title: '供应商', dataIndex: 'name', ellipsis: true },
-                          { title: '供货数', dataIndex: 'count', width: 80, align: 'right' },
-                          { title: '总金额', dataIndex: 'totalAmount', width: 120, align: 'right', render: (v: number) => `¥${v.toFixed(2)}` }
-                        ]}
-                      />
-                    </Card>
-                  </Col>
-
-                  {/* 供应商集中度 */}
-                  <Col xs={24} lg={12}>
-                    <Card title="器件供应商集中度" size="small">
-                      {(() => {
-                        const partSupplierCount: Record<number, number> = {};
-                        allParts.forEach(part => {
-                          const count = allSuppliers.filter(s => s.part_id === part.id).length;
-                          partSupplierCount[count] = (partSupplierCount[count] || 0) + 1;
-                        });
-
-                        const singleSupplier = partSupplierCount[1] || 0;
-                        const dualSupplier = partSupplierCount[2] || 0;
-                        const multiSupplier = Object.entries(partSupplierCount)
-                          .filter(([count]) => parseInt(count) >= 3)
-                          .reduce((sum, [, num]) => sum + num, 0);
-                        const totalParts = allParts.length;
-                        const singlePercent = totalParts > 0 ? (singleSupplier / totalParts * 100).toFixed(1) : 0;
-
-                        return (
-                          <div style={{ padding: '20px 0' }}>
-                            <Row gutter={16}>
-                              <Col span={8}>
-                                <Statistic
-                                  title="单一供应商"
-                                  value={singleSupplier}
-                                  suffix={`/ ${totalParts}`}
-                                  valueStyle={{ color: parseFloat(singlePercent as string) > 50 ? '#f5222d' : undefined }}
-                                />
-                                <div style={{ fontSize: 12, color: '#999', marginTop: 4 }}>
-                                  {singlePercent}% {parseFloat(singlePercent as string) > 50 && <Tag color="red">风险</Tag>}
-                                </div>
-                              </Col>
-                              <Col span={8}>
-                                <Statistic title="双供应商" value={dualSupplier} suffix={`/ ${totalParts}`} />
-                                <div style={{ fontSize: 12, color: '#999', marginTop: 4 }}>
-                                  {totalParts > 0 ? (dualSupplier / totalParts * 100).toFixed(1) : 0}%
-                                </div>
-                              </Col>
-                              <Col span={8}>
-                                <Statistic title="多供应商(≥3)" value={multiSupplier} suffix={`/ ${totalParts}`} valueStyle={{ color: '#52c41a' }} />
-                                <div style={{ fontSize: 12, color: '#999', marginTop: 4 }}>
-                                  {totalParts > 0 ? (multiSupplier / totalParts * 100).toFixed(1) : 0}%
-                                </div>
-                              </Col>
-                            </Row>
-                          </div>
-                        );
-                      })()}
-                    </Card>
-                  </Col>
-
-                  {/* 高价器件Top10 */}
-                  <Col xs={24} lg={12}>
-                    <Card title="高价器件 Top10（降本重点）" size="small">
-                      <DataTable tableId="sup_top10"
-                        dataSource={allSuppliers
-                          .map(s => {
-                            const part = allParts.find(p => p.id === s.part_id);
-                            return part ? { ...s, partName: part.name, mainCategory: part.main_category } : null;
-                          })
-                          .filter(Boolean)
-                          .sort((a: any, b: any) => b.price - a.price)
-                          .slice(0, 10)}
-                        rowKey="id"
-                        size="small"
-                        pagination={false}
-                        columns={[
-                          { title: '排名', width: 60, render: (_: any, __: any, index: number) => index + 1 },
-                          { title: '器件名称', dataIndex: 'partName', ellipsis: true },
-                          { title: '大类', dataIndex: 'mainCategory', width: 100, render: (v: string) => <Tag color={getCategoryColor(v)}>{v}</Tag> },
-                          { title: '价格', dataIndex: 'price', width: 100, align: 'right', render: (v: number) => `¥${v.toFixed(2)}` }
-                        ]}
-                      />
-                    </Card>
-                  </Col>
-
-                  {/* 大类供应商分布 */}
-                  <Col xs={24} lg={12}>
-                    <Card title="大类供应商分布" size="small">
-                      <DataTable tableId="sup_bycat"
-                        dataSource={mainCategories.map(cat => {
-                          const catParts = allParts.filter((p: any) => p.main_category === cat);
-                          const catSuppliers = new Set(
-                            allSuppliers
-                              .filter(s => catParts.some(p => p.id === s.part_id))
-                              .map(s => s.supplier_name)
-                          );
-                          return {
-                            category: cat,
-                            partCount: catParts.length,
-                            supplierCount: catSuppliers.size,
-                            avgSuppliersPerPart: catParts.length > 0 ? (
-                              allSuppliers.filter(s => catParts.some(p => p.id === s.part_id)).length / catParts.length
-                            ).toFixed(1) : 0
-                          };
-                        }).sort((a, b) => b.partCount - a.partCount)}
-                        rowKey="category"
-                        size="small"
-                        pagination={false}
-                        columns={[
-                          { title: '大类', dataIndex: 'category', render: (v: string) => <Tag color={getCategoryColor(v)}>{v}</Tag> },
-                          { title: '器件数', dataIndex: 'partCount', width: 80, align: 'right' },
-                          { title: '供应商数', dataIndex: 'supplierCount', width: 100, align: 'right' },
-                          { title: '平均供应商/器件', dataIndex: 'avgSuppliersPerPart', width: 140, align: 'right' }
-                        ]}
-                      />
-                    </Card>
-                  </Col>
-                </Row>
-              </div>
-            )
-          } : (
-            // 整机供应商（ODM）统计
-            {
-              key: 'stats',
-              label: <span><BarChartOutlined /> ODM 统计</span>,
-              children: (
-                <div>
-                  <Row gutter={[16, 16]}>
-                    {/* 项目 ODM 覆盖 */}
-                    <Col xs={24} lg={12}>
-                      <Card title="各项目 ODM 供应商覆盖" size="small">
-                        <DataTable tableId="sup_odm_byproj"
-                          dataSource={allProjects.map(proj => {
-                            const sups = projectSuppliers.filter(s => s.project_id === proj.id);
-                            const active = sups.filter(s => s.is_active);
-                            const weighted = active.reduce((sum, s) => sum + (s.quoted_price || 0) * (s.share_ratio || 0) / 100, 0);
-                            return {
-                              key: proj.id,
-                              code: proj.code,
-                              name: proj.name,
-                              count: sups.length,
-                              activeCount: active.length,
-                              weighted,
-                            };
-                          })}
-                          rowKey="key"
-                          size="small"
-                          pagination={false}
-                          columns={[
-                            { title: '项目代号', dataIndex: 'code', width: 110 },
-                            { title: '项目名称', dataIndex: 'name', ellipsis: true },
-                            { title: 'ODM 数', dataIndex: 'count', width: 70, align: 'right' },
-                            { title: '启用', dataIndex: 'activeCount', width: 60, align: 'right', render: (v: number, r: any) => v === r.count ? <Tag color="green" style={{ fontSize: 9 }}>全部</Tag> : v },
-                            { title: '加权报价(¥)', dataIndex: 'weighted', width: 120, align: 'right', render: (v: number) => v > 0 ? <span style={{ fontFamily: 'monospace' }}>¥{v.toFixed(2)}</span> : <span style={{ color: '#ccc' }}>-</span> },
-                          ]}
-                        />
-                      </Card>
-                    </Col>
-                    {/* ODM 供应商覆盖项目数 */}
-                    <Col xs={24} lg={12}>
-                      <Card title="ODM 供应商承接项目数" size="small">
-                        <DataTable tableId="sup_odm_rank"
-                          dataSource={Array.from(new Set(projectSuppliers.map(s => s.supplier_name)))
-                            .map(name => {
-                              const sups = projectSuppliers.filter(s => s.supplier_name === name);
-                              const projCount = new Set(sups.map(s => s.project_id)).size;
-                              const avgPrice = sups.reduce((sum, s) => sum + (s.quoted_price || 0), 0) / sups.length;
-                              return { name, projCount, avgPrice };
-                            })
-                            .sort((a, b) => b.projCount - a.projCount)}
-                          rowKey="name"
-                          size="small"
-                          pagination={false}
-                          columns={[
-                            { title: 'ODM 供应商', dataIndex: 'name', ellipsis: true, render: (v: string) => <><BuildOutlined style={{ marginRight: 4, color: '#0369A1' }} />{v}</> },
-                            { title: '承接项目', dataIndex: 'projCount', width: 100, align: 'right' },
-                            { title: '平均报价(¥)', dataIndex: 'avgPrice', width: 120, align: 'right', render: (v: number) => `¥${v.toFixed(2)}` },
-                          ]}
-                        />
-                      </Card>
-                    </Col>
-                  </Row>
-                  <div style={{ marginTop: 12, fontSize: 11.5, color: '#94A3B8' }}>
-                    <EmojiIcon e="💡" /> ODM 供应商的报价、份额、报价历史在「项目管理 → 项目详情 → <EmojiIcon e="🏭" /> 整机供应商」中维护，此处自动汇总。
-                  </div>
-                </div>
-              )
-            }
-          ),
-          supplierType === 'part' ? {
-            key: 'compare',
-            label: <span><SearchOutlined /> 供应商对比</span>,
-            children: (
-              <div>
-                <Card size="small" style={{ marginBottom: 20 }}>
-                  <Space direction="vertical" style={{ width: '100%' }}>
-                    <div>选择2-4个供应商进行对比：</div>
-                    <Select
-                      mode="multiple"
-                      placeholder="选择供应商"
-                      style={{ width: '100%' }}
-                      value={selectedSuppliers}
-                      onChange={setSelectedSuppliers}
-                      maxCount={4}
-                    >
-                      {Array.from(new Set(allSuppliers.map(s => s.supplier_name))).map(name => (
-                        <Select.Option key={name} value={name}>{name}</Select.Option>
-                      ))}
-                    </Select>
-                  </Space>
-                </Card>
-
-                {selectedSuppliers.length >= 2 ? (
-                  <Row gutter={[16, 16]}>
-                    {/* 供货范围对比 */}
-                    <Col xs={24}>
-                      <Card title="供货范围对比" size="small">
-                        <DataTable tableId="sup_compare"
-                          dataSource={selectedSuppliers.map(supplierName => {
-                            const supplies = allSuppliers.filter(s => s.supplier_name === supplierName);
-                            const categories = new Set(
-                              supplies.map(s => {
-                                const part = allParts.find(p => p.id === s.part_id);
-                                return part?.main_category;
-                              }).filter(Boolean)
-                            );
-                            return {
-                              supplierName,
-                              totalParts: supplies.length,
-                              categories: Array.from(categories),
-                              avgPrice: supplies.reduce((sum, s) => sum + (s.price || 0), 0) / supplies.length,
-                              avgShare: supplies.reduce((sum, s) => sum + (s.share_ratio || 0), 0) / supplies.length
-                            };
-                          })}
-                          rowKey="supplierName"
-                          size="small"
-                          pagination={false}
-                          columns={[
-                            { title: '供应商', dataIndex: 'supplierName', width: 150 },
-                            { title: '供货数量', dataIndex: 'totalParts', width: 100, align: 'right' },
-                            {
-                              title: '供货大类',
-                              dataIndex: 'categories',
-                              render: (cats: string[]) => (
-                                <Space wrap>
-                                  {cats.map(c => <Tag key={c} color={getCategoryColor(c)}>{c}</Tag>)}
-                                </Space>
-                              )
-                            },
-                            { title: '平均价格', dataIndex: 'avgPrice', width: 120, align: 'right', render: (v: number) => `¥${v.toFixed(2)}` },
-                            { title: '平均份额', dataIndex: 'avgShare', width: 100, align: 'right', render: (v: number) => `${v.toFixed(1)}%` }
-                          ]}
-                        />
-                      </Card>
-                    </Col>
-
-                    {/* 重叠器件分析 */}
-                    <Col xs={24}>
-                      <Card title="重叠器件分析（降本机会点）" size="small">
-                        {(() => {
-                          // 找出所有选中供应商都能供的器件
-                          const supplierParts: Record<string, Set<number>> = {};
-                          selectedSuppliers.forEach(supplierName => {
-                            supplierParts[supplierName] = new Set(
-                              allSuppliers.filter(s => s.supplier_name === supplierName).map(s => s.part_id)
-                            );
-                          });
-
-                          // 找交集
-                          const intersection = Array.from(supplierParts[selectedSuppliers[0]] || []).filter(partId =>
-                            selectedSuppliers.every(supplierName => supplierParts[supplierName]?.has(partId))
-                          );
-
-                          if (intersection.length === 0) {
-                            return <Empty description="所选供应商没有共同供货的器件" />;
-                          }
-
-                          return (
-                            <div>
-                              <div style={{ marginBottom: 12, color: '#666' }}>
-                                找到 {intersection.length} 个重叠器件（这些器件可进行价格对比）
-                              </div>
-                              <Table
-                                dataSource={intersection.slice(0, 20).map(partId => {
-                                  const part = allParts.find(p => p.id === partId);
-                                  const prices: Record<string, number> = {};
-                                  selectedSuppliers.forEach(supplierName => {
-                                    const supply = allSuppliers.find(s => s.part_id === partId && s.supplier_name === supplierName);
-                                    if (supply && supply.price) prices[supplierName] = supply.price;
-                                  });
-                                  const minPrice = Math.min(...Object.values(prices));
-                                  const maxPrice = Math.max(...Object.values(prices));
-                                  const priceDiff = maxPrice - minPrice;
-                                  const diffPercent = minPrice > 0 ? (priceDiff / minPrice * 100).toFixed(1) : 0;
-
-                                  return {
-                                    partId,
-                                    partName: part?.name,
-                                    mainCategory: part?.main_category,
-                                    prices,
-                                    minPrice,
-                                    maxPrice,
-                                    priceDiff,
-                                    diffPercent
-                                  };
-                                }).sort((a: any, b: any) => b.priceDiff - a.priceDiff)}
-                                rowKey="partId"
-                                size="small"
-                                pagination={{ pageSize: 10 }}
-                                columns={[
-                                  { title: '器件名称', dataIndex: 'partName', ellipsis: true },
-                                  { title: '大类', dataIndex: 'mainCategory', width: 100, render: (v: string) => <Tag color={getCategoryColor(v)}>{v}</Tag> },
-                                  ...selectedSuppliers.map(supplierName => ({
-                                    title: supplierName,
-                                    width: 100,
-                                    align: 'right' as const,
-                                    render: (_: any, record: any) => {
-                                      const price = record.prices[supplierName];
-                                      const isMin = price === record.minPrice;
-                                      return (
-                                        <span style={{ color: isMin ? '#52c41a' : undefined, fontWeight: isMin ? 600 : undefined }}>
-                                          ¥{price.toFixed(2)}
-                                        </span>
-                                      );
-                                    }
-                                  })),
-                                  {
-                                    title: '价差',
-                                    width: 120,
-                                    align: 'right' as const,
-                                    render: (_: any, record: any) => (
-                                      <span style={{ color: parseFloat(record.diffPercent) > 20 ? '#f5222d' : undefined }}>
-                                        ¥{record.priceDiff.toFixed(2)} ({record.diffPercent}%)
-                                      </span>
-                                    )
-                                  }
-                                ]}
-                              />
-                            </div>
-                          );
-                        })()}
-                      </Card>
-                    </Col>
-                  </Row>
-                ) : (
-                  <Empty description="请至少选择2个供应商进行对比" />
-                )}
-              </div>
-            )
-          } : null
         ].filter((item): item is { key: string; label: React.ReactElement; children: React.ReactElement } => item !== null)}
       />
 
@@ -1489,9 +866,6 @@ export default function SupplierManagement() {
                 key: 'projects',
                 label: '供应项目情况',
                 children: <>
-                  <div style={{ marginBottom: 10, fontSize: 13, color: '#666' }}>
-                    供货器件数量：<strong>{selectedSupplier ? selectedSupplier.partCount : '见下表'}</strong>
-                  </div>
                   <SupplierProjectPanel
                     supplierName={selectedSupplier?.supplierName || overviewSupplier}
                     onEditLocation={openProfileModal}
@@ -1511,8 +885,8 @@ export default function SupplierManagement() {
                     { title: '子类', dataIndex: 'subCategory', width: 100 },
                     { title: '器件名称', dataIndex: 'partName', ellipsis: true },
                     { title: '型号', dataIndex: 'partModel', width: 120, ellipsis: true },
-                    { title: '价格(¥)', dataIndex: 'price', width: 100, align: 'right' as const, render: (v: number) => <span style={{ fontFamily: 'monospace' }}>¥{v.toFixed(2)}</span> },
-                    { title: '份额', dataIndex: 'shareRatio', width: 80, render: (v: number) => `${v}%` },
+                    { title: '价格(¥)', dataIndex: 'price', width: 100, align: 'right' as const, render: (v: number) => <span style={{ fontFamily: 'monospace' }}>¥{formatMoney(v)}</span> },
+                    { title: '份额（可选）', dataIndex: 'shareRatio', width: 100, render: (v: number) => `${v}%` },
                     {
                       title: '操作',
                       width: 80,
@@ -1578,6 +952,7 @@ export default function SupplierManagement() {
           <Select
             style={{ flex: 1 }}
             value={profileSiteId || undefined}
+            aria-label="选择厂家地址"
             placeholder="选择已有厂家"
             allowClear
             options={(supplierSites[profileTarget || ''] || []).map(site => ({ label: `${site.site_name}${site.city ? ` · ${site.city}` : ''}`, value: site.id }))}
@@ -1602,12 +977,7 @@ export default function SupplierManagement() {
             <Form.Item label="厂家地址" name="address" rules={[{ required: true, message: '请输入厂家地址' }]}>
               <Input placeholder="例如：广东省东莞市松山湖某工业园" />
             </Form.Item>
-            <Form.Item label="省 / 区域" name="province">
-              <Input placeholder="例如：广东省 / 华南" />
-            </Form.Item>
-            <Form.Item label="城市" name="city">
-              <Input placeholder="例如：深圳市" />
-            </Form.Item>
+            <SupplierLocationFields form={profileForm} provinceLabel="省 / 区域" />
             <Form.Item label="经度" name="longitude">
               <InputNumber min={73} max={136} precision={6} style={{ width: '100%' }} placeholder="例如：114.0579" />
             </Form.Item>
@@ -1644,8 +1014,8 @@ export default function SupplierManagement() {
           scroll={{ x: 800 }}
           columns={[
             { title: '变更时间', dataIndex: 'changed_at', width: 150 },
-            { title: '旧价格', dataIndex: 'old_price', width: 100, render: (v: number) => `¥${v.toFixed(2)}` },
-            { title: '新价格', dataIndex: 'new_price', width: 100, render: (v: number) => `¥${v.toFixed(2)}` },
+            { title: '旧价格', dataIndex: 'old_price', width: 100, render: (v: number) => `¥${formatMoney(v)}` },
+            { title: '新价格', dataIndex: 'new_price', width: 100, render: (v: number) => `¥${formatMoney(v)}` },
             {
               title: '变动',
               width: 120,
@@ -1654,7 +1024,7 @@ export default function SupplierManagement() {
                 const percent = ((diff / record.old_price) * 100).toFixed(1);
                 return (
                   <span style={{ color: diff > 0 ? '#f5222d' : '#52c41a' }}>
-                    {diff > 0 ? '↑' : '↓'} {Math.abs(diff).toFixed(2)} ({percent}%)
+                    {diff > 0 ? '↑' : '↓'} {formatMoney(Math.abs(diff))} ({percent}%)
                   </span>
                 );
               }

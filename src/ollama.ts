@@ -27,7 +27,7 @@ export interface OllamaStreamOpts extends LocalModelOptions {
  */
 export async function startOllamaStream(
   baseUrl: string, model: string,
-  messages: { role: string; content: string }[],
+  messages: { role: string; content: string | ({type:'text';text:string}|{type:'image_url';image_url:{url:string}})[]; images?:string[] }[],
   onToken: (t: string) => void,
   onReasoning: (t: string) => void,
   onDone: () => void,

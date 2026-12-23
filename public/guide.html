@@ -5,181 +5,164 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>CostHub 使用说明</title>
 <style>
-  :root{
-    --navy:#12203B; --navy2:#1E3A6E; --navy3:#2C4A80;
-    --gold:#B8860B; --gold2:#D4A017; --gold3:#F0C75E;
-    --ink:#1A2332; --sub:#5A6B85; --bg:#F7F9FC; --card:#FFFFFF;
-    --line:#E4E9F1; --green:#2E7D5B; --red:#B03A2E;
-  }
-  *{margin:0;padding:0;box-sizing:border-box}
-  body{font-family:"PingFang SC","Microsoft YaHei","Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink);line-height:1.75;font-size:13.5px}
-  .wrap{max-width:860px;margin:0 auto;padding:28px 24px 60px}
-
-  /* 头部 */
-  .header{display:flex;align-items:center;gap:14px;padding-bottom:20px;border-bottom:2px solid var(--navy);margin-bottom:24px}
-  .header .logo{width:44px;height:44px;border-radius:10px;background:linear-gradient(152deg,#1E3A6E,#0C1830);display:flex;align-items:center;justify-content:center;flex-shrink:0}
-  .header h1{font-size:20px;font-weight:800;color:var(--navy)}
-  .header .sub{font-size:12px;color:var(--sub);margin-top:2px}
-
-  /* 章节 */
-  .sec{margin-bottom:26px}
-  .sec-title{font-size:15px;font-weight:800;color:var(--navy);display:flex;align-items:center;gap:8px;margin-bottom:12px;padding-bottom:6px;border-bottom:1px solid var(--line)}
-  .sec-title .n{width:22px;height:22px;border-radius:6px;background:var(--navy);color:var(--gold3);display:flex;align-items:center;justify-content:center;font-size:12px;flex-shrink:0}
-
-  /* 模块卡片 */
-  .mod{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:10px}
-  .mod .t{font-size:13.5px;font-weight:700;color:var(--navy);margin-bottom:6px;display:flex;align-items:center;gap:6px}
-  .mod .t .ic{font-size:15px}
-  .mod ul{list-style:none;padding:0}
-  .mod li{font-size:12.5px;color:#3A4760;padding:3px 0 3px 16px;position:relative}
-  .mod li::before{content:"▸";position:absolute;left:0;color:var(--gold2);font-weight:700}
-  .mod li b{color:var(--navy)}
-  .mod .tip{font-size:11.5px;color:var(--sub);background:var(--bg);border-radius:6px;padding:6px 10px;margin-top:6px}
-
-  /* 快捷键 */
-  .keys{display:flex;flex-wrap:wrap;gap:8px}
-  .key{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:12px;color:#3A4760}
-  .key b{color:var(--navy)}
-  .key .kbd{display:inline-block;background:var(--bg);border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;font-size:11px;color:var(--navy);margin:0 2px}
-
-  /* 流程 */
-  .flow{display:flex;flex-direction:column;gap:0}
-  .flow-step{display:flex;gap:10px;align-items:flex-start;position:relative;padding-bottom:14px}
-  .flow-step::before{content:"";position:absolute;left:11px;top:26px;bottom:0;width:2px;background:var(--line)}
-  .flow-step:last-child::before{display:none}
-  .flow-step .dot{width:22px;height:22px;border-radius:50%;background:var(--navy);color:var(--gold3);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex-shrink:0;z-index:1}
-  .flow-step .body{flex:1;font-size:12.5px;color:#3A4760}
-  .flow-step .body b{color:var(--navy)}
-  .flow-step .body .d{font-size:11.5px;color:var(--sub)}
-
-  /* 安全 */
-  .safe{background:linear-gradient(135deg,#F0F6FF,#EEF2F8);border:1px solid #D5E0FF;border-radius:10px;padding:14px 16px}
-  .safe .t{font-size:13px;font-weight:700;color:var(--navy);margin-bottom:6px}
-  .safe ul{list-style:none;padding:0}
-  .safe li{font-size:12.5px;color:#3A4760;padding:3px 0 3px 16px;position:relative}
-  .safe li::before{content:"🔒";position:absolute;left:0;font-size:10px;top:5px}
-  .foot{text-align:center;font-size:11px;color:#8A96AC;margin-top:30px;padding-top:16px;border-top:1px solid var(--line)}
+  :root{--ink:#1a2332;--sub:#59687e;--bg:#f5f7fb;--card:#fff;--line:#dde4ef;--blue:#426bd5}
+  *{box-sizing:border-box}
+  html{scroll-padding-top:100px}
+  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.8 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;overflow-wrap:anywhere}
+  main{max-width:860px;margin:auto;padding:24px 24px 40px}
+  h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 10px}
+  p{margin:6px 0 12px}ol,ul{margin:6px 0 12px;padding-left:23px}li{padding:3px 0}
+  a{color:var(--blue);text-underline-offset:3px}a:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+  header{margin-bottom:16px}.sub{color:var(--sub);font-size:13px}
+  nav{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;gap:4px 14px;padding:10px 0;margin-bottom:20px;background:var(--bg);border-bottom:1px solid var(--line)}
+  nav a{font-size:13px}section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:14px}
+  .note{padding:9px 12px;border-left:3px solid var(--blue);background:var(--bg);border-radius:4px;color:var(--sub)}
+  .entry{font-size:13px;color:var(--sub);margin-top:-4px}details{border-top:1px solid var(--line);padding-top:10px;margin-top:12px}summary{cursor:pointer;font-weight:600}
+  kbd{font-family:inherit;font-size:12px;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;background:var(--bg);padding:1px 5px}
+  footer{font-size:12px;color:var(--sub);text-align:center;margin-top:20px}
+  @media(max-width:560px){main{padding:16px 12px 28px}section{padding:14px}nav{gap:3px 10px}h1{font-size:21px}}
+  @media print{body{background:#fff}main{max-width:none;padding:0}nav{position:static}section{break-inside:avoid}}
 </style>
 </head>
 <body>
-<div class="wrap">
+<main>
+  <header>
+    <h1>CostHub 使用说明</h1>
+    <div class="sub">ODM 成本管理 · v2.3.19 · 更新于 2026-11-16</div>
+    <p>从一份报价开始：建项目和配置 → 导入核对总量与总价 → 保存 → 比较、谈价和追溯。可以先建空 BOM 的计划 SKU，等报价确定后再补。</p>
+  </header>
+  <nav aria-label="使用说明目录">
+    <a href="#start">从哪里开始</a><a href="#import">导入报价</a><a href="#sku">SKU 编辑与对照</a><a href="#classification">补分类</a><a href="#sources">原稿与撤回</a><a href="#cost">成本与谈价</a><a href="#intelligence">原材与洞察</a><a href="#ai">AI 协作</a><a href="#errors">遇到问题</a>
+  </nav>
 
-  <!-- 头部 -->
-  <div class="header">
-    <div class="logo">
-      <svg viewBox="0 0 24 24" width="26" height="26">
-        <path d="M4.5 10.5 h3 l2 3 h3 l2 3 h3" stroke="#F5CF5E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-        <path d="M17.6 17.4 l1.8 1.8" stroke="#F5CF5E" stroke-width="2.2" stroke-linecap="round"/>
-        <path d="M17 20.2 h2.6 v-2.6" stroke="#F5CF5E" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-      </svg>
-    </div>
-    <div>
-      <h1>CostHub 使用说明</h1>
-      <div class="sub">成本管理平台 · 版本 v2.3.18 · 面向 ODM 成本管理场景</div>
-    </div>
-  </div>
+  <section id="start">
+    <h2>1. 从哪里开始</h2>
+    <ul>
+      <li><b>今日工作台</b>：先看待处理事项，再看基础配置和 SKU 的整机成本、年度降本及最近一年的关键原材走势。点击事项进入对应项目处理。</li>
+      <li><b>项目 → 新建项目</b>：选品类、填项目代号和规格；可同时添加 SKU 代号、规格、含平台分摊费的整机目标成本。没有 BOM 时保留“待录入”，不会按零价计算。</li>
+      <li><b>情报</b>：管理物料洞察、公司原材走势和分析记录。</li>
+      <li><b>资料库</b>：点「资料总览」查看器件、模块、供应商、竞品和历史单价数量。点分类标题进入对应资料夹。历史成本库可独立积累并按描述或型号查价。</li>
+      <li><b>工作手账</b>：记事项、反馈和待办，按日期与项目查看，使用本地 AI 汇总工作记录。</li>
+    </ul>
+    <p class="note">产品不限于显示器。按实际品类填写规格即可，鼠标、键盘、手写笔、Dock、PC、手机等不必套用显示器字段。</p>
+  </section>
 
-  <!-- 一、核心概念 -->
-  <div class="sec">
-    <div class="sec-title"><span class="n">1</span>核心概念：一库两看三管理</div>
-    <div class="mod">
-      <div class="t"><span class="ic">📚</span>器件库 = 价格数据底座</div>
+  <section id="import">
+    <h2>2. 一次保存报价和 BOM</h2>
+    <p class="entry">入口：项目 → 选中项目 → 导入报价；也可把 Excel 交给右侧 AI 协作窗准备同一份核对稿。</p>
+    <ol>
+      <li><b>选供应商和报价用途。</b>已有供应商可下拉选择，核对日期、币种、税费和报价数量。摸底报价用于讨论；招标报价保存后成为该配置当前正式报价，无需再确认定点。</li>
+      <li><b>确认保存到哪个配置。</b>一份报价的多个 Sheet 可以是基础配置、其他 SKU、历史版本或参考页。展开“配置与原表”，核对基础版本、各 SKU 代号及工作表关系；工作表名不必强行等于 SKU 名称。</li>
+      <li><b>先看数量与总价对账。</b>检查每个配置的原表行数、用量、金额和主要变化。点「定位待核对」可跳到对应工作表与原行，用「下一处」继续查看。加工费等按原表口径核对；有差额先找漏行、数量、单价或币种税费原因，不能为了对齐总价随意补零。</li>
+      <li><b>修正高亮问题，再保存一次。</b>完整原表、列映射和逐行内容按需展开。未分模块可以保留“待研发”，不必等研发分完才录报价；真实缺价、缺量或不能确定的 SKU 对应关系仍须解决。</li>
+    </ol>
+    <p><b>比较多家供应商</b>时，从项目顶部进入「供应商比价」，点击「导入比价报价」。确认同款报价归到同一配置，核对后保存。物料写法不同时，在对应行点「找对应」，选择另一家原行后确认。</p>
+    <p>同一项目可以并行保留多家、多轮报价草稿。下次点“审核草稿”继续对应原稿，无需清空上一家。再次导入招标报价会替代当前正式版本，旧报价和原件仍保留；摸底报价不会替换当前正式报价。</p>
+    <p>如果习惯在 Excel 核对，展开器件明细，选择「导出疑点 Excel」。修正名称、单台用量、单价或纳入状态后，用「回填疑点 Excel」更新同一草稿，最后核对金额并保存。研发分模块可继续使用单独的研发清单。</p>
+    <details><summary>临时比价、积累历史单价与缺价估算</summary>
+      <p>在资料库 → 历史成本库，或项目 → 原表比价／估价，直接选择原始 Excel 或 CSV。查看可比、无匹配和待核对的原行。生成 Excel 时可一并积累描述、型号、单价、币种，重复导入会按原格去重。</p>
+      <p><b>批量写入资料库</b>　将单张器件、供应商或竞品资料表拖入 AI 协作窗。识别后点附件旁的「导入」按钮，核对目标、列和总数，整批确认一次。表头特殊时，点附件的「··· → 批量写入资料库」，让本地模型对应原表列。更新已有记录须提供准确的记录 ID。一次最多 500 条普通资料，审核内容超过 1 MB 时请拆表。整份报价、BOM 和原材走势仍走各自的专用导入。</p>
+      <p><b>AI 协作窗比价</b>　拖入两份或更多 Excel，点「展开对比」。同厂同配置、口径一致时按明确的报价日期取最新轮，前轮从「原表」查。点「疑点」看漏项、用量和单位差异。范围不齐时不排整机价，谈价线索仅供询价。AI 快速出表时，配置、差价和原格由程序直接列出，本地模型拟一条询价参考，不会发给供应商。出表沿用筛选，保存项目报价按勾选的原稿一次确认。</p>
+      <p>按需勾选「记住单价」，以后 AI 快速比价出表时会将可核实单价积累到历史成本库，可撤销本次新增。点「确认同料并记住」可复用名称对应。重开原对话后点「继续上次比价」恢复报价附件与筛选，原稿保存在本机，恢复不会重复入库。</p>
+      <p>可在项目入口绑定交付文件夹。在项目对话拖入一家新报价，会查找同厂、同配置的已审上轮，单列范围、用量及单价变化。表头与上次一致时复用已核对列，日期、价格与合计从本轮重读。硬件模块需有板卡和位号等依据。</p>
+      <p>可以说“比较三家报价，估算缺价，生成比价表和分厂询价单，保存为摸底报价入库”。按原文件确认一次，已有项目 BOM 保持原样。原格单价、估算区间和未计项分别列出。在项目对话中出表会保留估算依据，后续报价按同项目、配置、物料、单位和币种对照最近的估算。删除对应对话会清除该对话的估算及询价匹配依据。</p>
+      <p>「分厂询价单」给每家独立生成询价表，核对后自行发送。供应商只填写最后两列，拖回原对话可对应原行，点「记入手账」保存回复。不会自动改报价。明细较少时可直接贴截图，点「记录谈价」，核对本地视觉模型摘录后一次确认。只有明确项目和谈价对象才准备项目跟进。</p>
+      <p>新对话输入“生成本周工作周报”或“生成上个月的月报 PPT”。项目对话默认汇总该项目，明确说“全部项目”可扩大范围。按入库日期整理报价，按记录日期汇总手账，关联采购收益不作为当期新增。文件保存在绑定目录，未绑定时放在 AI 工作文件夹。</p>
+    </details>
+    <details><summary>重导旧 OpenBOM，补回子类怎么办？</summary><p>使用原 Excel 重导，检查“大类／子类”列映射。只补分类时选择“仅补分类／模块”；要更新价格与全量 BOM 时选“完整报价／BOM 更新”。普通空格不会猜填分类；只有真实合并单元格范围沿用其值。不同位置出现同名同型号的多行在真实 BOM 中是正常的，不要仅因重名就合并。</p></details>
+  </section>
+
+  <section id="sku">
+    <h2>3. 编辑产品配置，清楚看出差异</h2>
+    <p class="entry">入口：项目 → 产品配置表。基础版与所有 SKU 一行一个，分列显示目标成本、BOM 成本、平台分摊费和整机成本，以及供应商与报价日期；点击配置在下方切换同一个 BOM 编辑器。</p>
+    <ul>
+      <li><b>导入完整 SKU BOM</b>：导入时选择“一个 SKU 的完整 BOM”，以本次 Excel 为准识别新增、移除和替换；也可导入模块替换指定部分。不能唯一匹配的重复器件会指出具体行，不让 AI 猜。</li>
+      <li><b>已有项目转 SKU</b>：使用已有项目合并入口，选父项目，先看共同部分与差异，再确认配置。原始重复行、规格、用量和价格参与核对。</li>
+      <li><b>少量修改</b>：选择基础版或 SKU，默认“连续表格”。双击或 <kbd>Enter</kbd>／<kbd>F2</kbd> 编辑，<kbd>Tab</kbd> 或方向键移动；可新增、移除模块和器件。最后点一次“保存 BOM 修改”。切换配置会保留本次会话的编辑稿；退出程序前请保存。基础配置修改会保留其他已录入 SKU 的完整 BOM。</li>
+      <li><b>从 Excel 粘贴</b>：在对应列的单元格粘贴矩形区域，按当前筛选后显示的行顺序写入草稿。列顺序是名称、型号、规格、模块、单台数量、单价、大类、子类。不会自动新增行或按名称猜配；“按模块”视图只允许粘贴到当前模块。</li>
+      <li><b>横向对照</b>：点击“配置差异”，再展开“配置横向对照”。可选配置、比较基准和模块，默认“只看差异”。金额相同但型号、规格、分类或数量不同，仍会标出。</li>
+    </ul>
+    <p class="note">对照顶部显示完整整机金额，含平台分摊费，不随模块筛选变成局部合计；器件／模块行只比较 BOM 金额。编辑一个 SKU 不会自动覆盖基础 BOM、其他 SKU 或当前正式供应商报价。</p>
+  </section>
+
+  <section id="classification">
+    <h2>4. 先录成本，再请研发补模块与子类</h2>
+    <p class="entry">入口：项目 → 更多项目操作 → 导出当前配置分类表；返回后从“导入报价”进入“仅补分类／模块”。</p>
+    <ol>
+      <li>切到实际配置后导出分类表，交给研发填写模块、大类和子类。导出的分类表不含价格，保留规格和原行身份。</li>
+      <li>研发可只返回已完成的一部分。用带标记的分类表重导时会识别分类用途；仍须核对目标项目和 SKU。</li>
+      <li>确认对应行后保存，只补分类，不修改数量、价格和当前招标报价。空白分类不清空已有值；其他 SKU 保留。</li>
+    </ol>
+    <p>AI 可以参考已有项目提出分类建议，无法确定的硬件保持“待研发”。同名同型号多行优先用导出表保留的原行身份匹配，不把不同位置的器件合成一行。</p>
+  </section>
+
+  <section id="sources">
+    <h2>5. 查原稿，或撤回一次误导入</h2>
+    <ul>
+      <li><b>查价格依据</b>：点击基础 BOM／SKU 价格旁的来源图标，或对照表中的金额、差异说明。已记录来源时直接定位工作表、原行和价格列，对照“原格／导入审核值／当前值”。手工修改后仍能看见差别。</li>
+      <li><b>缺少逐行来源</b>：显示“来源待补”或可核对的候选行。多个候选由你选择查看，不会把第一条同名物料当作确定来源。</li>
+      <li><b>撤回本项目操作</b>：点“导入记录／撤回”，查看对应导入或 SKU 修改。无后续冲突时撤回该次 BOM、SKU 及当前报价指向；原始报价和审计留档，其他项目保留。有后续相关修改时先处理冲突。</li>
+      <li><b>整库恢复</b>：系统设置 → 数据管理 → 查看备份／恢复点，检查内容后恢复。整库恢复会影响之后的全库修改；项目内误操作优先用本项目撤回。</li>
+    </ul>
+  </section>
+
+  <section id="cost">
+    <h2>6. 成本、供应商和谈价</h2>
+    <ul>
+      <li><b>统一平台分摊费</b>：项目页顶部“平台分摊费”，多选品类后设费率并核对预览。保存后同品类项目和 SKU 刷新；整机成本 = BOM 成本 ×（1 + 费率）。</li>
+      <li><b>正式报价与 BOM 核算分开看</b>：项目顶部显示当前配置、供应商、报价日期和依据。供应商正式整机报价按原表及商务条件记录，可能与 BOM 核算不同。</li>
+      <li><b>供应关系</b>：导入报价选定供应商后，供应商资料中可查看关联项目、配置和报价。省份确定后城市列表随之筛选，不需要在资料页另抄一遍报价。</li>
+      <li><b>谈价跟进</b>：记录事项、反馈和下次跟进。价格生效后补充生效期内预计采购量，同步年度测算与手账；实际收益还需实际采购数量和依据。</li>
+      <li><b>准备谈价材料</b>：更多项目操作 → 生成谈价 Excel／PPT，选当前配置、供应商与可比轮次。可编辑文件按真实数据生成，条件不可比的部分会指出。</li>
+      <li><b>竞品对标</b>：已整理的新品与竞品 Excel 可拖入右侧 AI，说明我方项目／SKU 和竞品，按原表区域准备一次确认的对照预览。模块或关键物料层级均可。保存后在资料库 → 竞品资料选中竞品，进入“Excel 对照分析”查看模块成本图、差额图与规格差异；点击图中模块可筛选原行。缺价留空，模块合价与下属明细只纳入一层。我方原表作为当时的分析快照保存。完整 BOM 仍可在器件明细中维护。竞品估值差额、原材理论影响作为谈价线索。</li>
+      <li><b>在竞品库看成本长城</b>：选中竞品 → “产品对比 · 成本长城” → 选择我方项目及基础配置／SKU。这里读取当前 BOM，与项目页共用成本依据、维度和主项目规格评分；竞品保持固定。模块成本不含平台分摊费，计划 SKU 与缺价不按零比较。先从“模块成本对照”核对已有模块对应及口径；图表可放大、查看数据和按维度下钻。它与 Excel 当时的分析快照分开展示。</li>
+    </ul>
+  </section>
+
+  <section id="intelligence">
+    <h2>7. 导入原材走势，或研究公开行情</h2>
+    <p class="entry">入口：今日工作台 → 关键原材走势 → 管理走势；物料研究从“情报 → 物料洞察”进入。</p>
+    <ul>
+      <li><b>公司原材 Excel</b>：可在走势管理导入，也可交给本地 AI 识别乱表中的名称、日期、价格和单位并准备写入预览。无法确定的口径必须补清楚，不能猜日期、币种或把空价当零。</li>
+      <li><b>逐月更新</b>：新版本中同一序列、同一月份以新版为准；只提供最新一个月时，已有历史保留。不同单位／口径先核对，不直接拼成同一价格曲线。工作台星标最多显示 3 项，展示最近一年的走势。</li>
+      <li><b>公开物料洞察</b>：搜索服务获取公开资料，云端模型整理证据，结果显示趋势、日期、来源与置信度。本地历史与公司原材数据可单独分析；仅配置云端大模型并不等于具备实时网页搜索。</li>
+      <li><b>追问与保存</b>：可让 AI 基于实际研判稿准备保存或更新物料洞察，核对后入库。对话中生成了一段回答，不等于已经写进洞察记录；看保存回执和页面状态确认。</li>
+    </ul>
+    <p class="note">来源不足时保留低置信或“待核实”，不为了显示高置信编造证据。自主巡查已取消，不会因导入新 BOM 自动启动全库研究。</p>
+  </section>
+
+  <section id="ai">
+    <h2>8. AI 协作：让它准备，你核对关键结果</h2>
+    <p class="entry">入口：右侧 AI 协作窗；“AI 使用指南”可复制示例。完整工具及权限：系统设置 → 数据管理 → 查看 AI 工具清单。</p>
+    <ol>
+      <li><b>连接本地模型</b>：系统设置 → 本地 AI，选择自定义本地 API 可接 Strata 等兼容服务；填地址、检测并选模型。各后端地址分别保存。通常让输出上限跟随服务；“服务未报告时的上下文”仅在服务没有报告时按实际配置填写，不填模型宣传的最大值。</li>
+      <li><b>语音输入</b>　点回形针旁的麦克风，允许访问后说普通话，点「完成」。也可以单独拖入一段 WAV、MP3 等短录音（最长 2 分钟，文件不超过 12 MB）。本机听写只追加文字，请核对型号、价格、数量后再发送。按 Esc 或收起协作窗可取消。使用本机 SenseVoice，无需语音 API 密钥。换电脑请带上 EXE 旁的 voice 文件夹。远程桌面需允许本地录音重定向。</li>
+      <li><b>直接说目标并附原稿</b>：粘贴截图，或拖入图片、Excel／CSV／TSV、PDF、PPTX 与文本。例如“把这份 OpenBOM 录入当前项目，参考历史模块，未知留待研发，先给我数量与总价对账”。旧 PPT 请先另存为 PPTX；扫描 PDF、图片需要可用的本地视觉或识别能力。</li>
+      <li><b>看过程并补充意见</b>：工具、思考和原回执保留。AI 提问时可点选并补充；运行时可插入当前任务或排队下一轮，查看消息是否已读取。切换项目时核对对话绑定，附件和未发送文字不要交给错误项目。AI 全屏后可从两侧调阅读宽度，双击或 Home 复位；窗口或显示尺寸变化时自动适配，恢复宽屏后沿用你的宽度偏好。</li>
+      <li><b>核对实际写入</b>：AI 能查询项目／SKU、准备导入、编辑已登记业务数据、保存洞察和生成文件。业务写入显示目标、前后值后再确认，失败会回滚；AI 说“已完成”不能替代真实保存回执。</li>
+      <li><b>需要交付件就直接说</b>：可生成可编辑的 Excel、Word、PPT 及 PDF，程序完成计算与图表。修改所附 Excel 时另存副本，原件保留。生成的文件从交付卡打开。</li>
+    </ol>
+    <details><summary>视觉、记忆、子 agent 和压缩怎么用？</summary>
       <ul>
-        <li>供应商报价器件入库，同一器件可挂<b>多家供应商报价</b>（价格 + 份额）</li>
-        <li>自动计算<b>加权成本</b>：Σ(供应商价格 × 份额比例)，最低价自动标绿</li>
-        <li>改价必填原因，<b>价格历史全程可追溯</b>（供应商 → 器件 → 项目链路）</li>
+        <li><b>视觉</b>：地址和模型分别检测／设置图片能力；Strata 端也须启用对应视觉编码器，填 URL 不会让纯文字模型自动看图。</li>
+        <li><b>记忆</b>：本地 AI 可总结明确长期偏好、反复使用习惯，以及对已完成做法的好评。设置 → 本地 AI → AI 对你的了解，可编辑、暂停、删除或关闭；偏好不作报价事实或写入授权。</li>
+        <li><b>子 agent</b>：复杂任务可要求分别核对报价条件、SKU 差异和数字，再汇总。并行分工沿用权限限制，只读子任务不能自行写库。</li>
+        <li><b>上下文和续做</b>：长对话会自动压缩，重开应用会恢复上次对话。若 DSH 任务中断，可点「继续任务」，沿用原项目、已保存的回执和任务附件。核对写入结果可打开恢复点。</li>
+        <li><b>工具边界</b>：DSH 工具按需发现，脚本和 Office 在隔离任务环境运行；不等于拥有任意宿主终端、联网或插件安装权限。常用流程可请 AI 准备可复用业务工具模板，保存模板不等于执行修改。</li>
       </ul>
-    </div>
-    <div class="mod">
-      <div class="t"><span class="ic">📁</span>项目 = 成本决策单元</div>
-      <ul>
-        <li>项目 BOM 管理：模块化组织、引用复制、软删除</li>
-        <li>成本评审、目标成本、降本措施全程跟踪</li>
-        <li>ODM 整机供应商：多家工厂报价对比 + 份额加权</li>
-      </ul>
-    </div>
-    <div class="mod">
-      <div class="t"><span class="ic">📝</span>工作手账 = 过程沉淀</div>
-      <ul>
-        <li>便签/待办打<b>项目标签</b>（手写笔/鼠标/公共…），AI 按项目串成年度总结</li>
-        <li>四维度输出：项目维度 → 公共事务 → 能力建设 → 协作互助</li>
-      </ul>
-    </div>
-  </div>
+    </details>
+    <p class="note">本地业务数据由本地模型处理。公开行情外发受敏感检查与审批限制，请求与返回留日志；云端配置不代表允许上传原始 BOM、内部报价或供应商资料。设置 → 安全审计可查看本地 AI、云端外发和 AI 写入记录。</p>
+  </section>
 
-  <!-- 二、功能速览 -->
-  <div class="sec">
-    <div class="sec-title"><span class="n">2</span>功能速览</div>
-    <div class="mod"><div class="t"><span class="ic">📊</span>仪表盘</div><ul><li>成本全景：总器件/项目/竞品、平均 BOM 成本、分类分布、趋势图表</li></ul></div>
-    <div class="mod"><div class="t"><span class="ic">⚖️</span>对比分析</div><ul><li>项目间/竞品间/供应商间对比，BOM 逐项映射，回答"凭什么贵"</li></ul></div>
-    <div class="mod"><div class="t"><span class="ic">🧭</span>物料趋势洞察</div><ul>
-      <li><b>快捷洞察</b>：无需分解树，直接查单个物料行情（如"锂电池"）</li>
-      <li><b>分解树</b>：AI 起草物料层级，逐层拆解 + 批量洞察</li>
-      <li><b>9 套分析框架</b>（Skill）：价格趋势/供应链/竞争格局/深度研究/SWOT/PEST/风险评估/TCO/韧性，洞察前可多选</li>
-      <li>结果含方向 + 置信度 + 幅度（近1-3月价格变化），可追问、可对比历史</li>
-    </ul></div>
-    <div class="mod"><div class="t"><span class="ic">🏭</span>供应商管理</div><ul>
-      <li><b>器件供应商</b>：按器件报价、份额、价格历史</li>
-      <li><b>整机供应商（ODM）</b>：在项目管理中添加，此处自动汇总</li>
-    </ul></div>
-    <div class="mod"><div class="t"><span class="ic">🤖</span>本地 AI 助手</div><ul><li>本地对话（Ollama），可结合本地数据分析，带记忆功能</li></ul></div>
-  </div>
-
-  <!-- 三、常用流程 -->
-  <div class="sec">
-    <div class="sec-title"><span class="n">3</span>常用流程</div>
-    <div class="mod">
-      <div class="t"><span class="ic">🔍</span>查询物料行情（快捷洞察）</div>
-      <div class="flow">
-        <div class="flow-step"><div class="dot">1</div><div class="body"><b>物料趋势洞察</b> → 顶部「快捷洞察」区 → 添加物料<div class="d">输入物料名，如"锂电池"，无需分解</div></div></div>
-        <div class="flow-step"><div class="dot">2</div><div class="body"><b>洞察行情</b> → 弹窗勾选分析框架 → 确认发送<div class="d">默认带出设置中激活的 Skill，可多选/取消</div></div></div>
-        <div class="flow-step"><div class="dot">3</div><div class="body"><b>查看结果</b>：卡片显示最近洞察时间 + 成本趋势<div class="d">方向/置信度/幅度，点开可看分维度分析、历史对比、追问</div></div></div>
-      </div>
-    </div>
-    <div class="mod">
-      <div class="t"><span class="ic">🏭</span>管理 ODM 整机供应商</div>
-      <div class="flow">
-        <div class="flow-step"><div class="dot">1</div><div class="body"><b>项目管理</b> → 选择项目 → 「🏭 整机供应商」标签页</div></div>
-        <div class="flow-step"><div class="dot">2</div><div class="body"><b>添加供应商</b>：名称 + 整机报价 + 份额<div class="d">多家 ODM 可并行对比，自动算加权报价</div></div></div>
-        <div class="flow-step"><div class="dot">3</div><div class="body"><b>供应商管理</b> → 整机供应商（ODM）：自动汇总展示<div class="d">含 ODM 统计：项目覆盖、加权报价</div></div></div>
-      </div>
-    </div>
-    <div class="mod">
-      <div class="t"><span class="ic">📝</span>生成工作总结</div>
-      <div class="flow">
-        <div class="flow-step"><div class="dot">1</div><div class="body"><b>工作手账</b>：日常写便签/待办，打项目标签</div></div>
-        <div class="flow-step"><div class="dot">2</div><div class="body"><b>AI 总结</b>：时间轴选月份 → 生成<div class="d">压缩提炼 → 按项目串成故事线，四维度输出</div></div></div>
-        <div class="flow-step"><div class="dot">3</div><div class="body"><b>保存/查看/复制</b>：可保存为工作总结</div></div>
-      </div>
-    </div>
-  </div>
-
-  <!-- 四、快捷键 -->
-  <div class="sec">
-    <div class="sec-title"><span class="n">4</span>快捷键</div>
-    <div class="keys">
-      <div class="key"><span class="kbd">Ctrl</span>+<span class="kbd">K</span> 全局搜索（器件/项目/竞品）</div>
-      <div class="key"><span class="kbd">F12</span> 开发者工具</div>
-      <div class="key"><span class="kbd">Ctrl</span>+<span class="kbd">Shift</span>+<span class="kbd">I</span> 开发者工具</div>
-    </div>
-  </div>
-
-  <!-- 五、安全与密码 -->
-  <div class="sec">
-    <div class="sec-title"><span class="n">5</span>安全与密码</div>
-    <div class="safe">
-      <div class="t">数据安全设计</div>
-      <ul>
-        <li>数据 100% 本地存储（costhub.db 单文件，随 exe 携带）</li>
-        <li>启动需登录：用户名 + 密码（初始 admin / 666666，可在设置中修改）</li>
-        <li>密码错误仍可进入，但所有数据隐藏（受限模式）</li>
-        <li>外部 AI 调用仅发送物料通用名称，本地成本数据不出库</li>
-        <li>AI 洞察请求前有预览确认，全程审计日志</li>
-      </ul>
-    </div>
-  </div>
-
-  <div class="foot">CostHub 成本管理平台 · 本地运行 · 数据自有 · AI 辅助 · 持续迭代</div>
-</div>
+  <section id="errors">
+    <h2>9. 遇到问题，先看位置和实际结果</h2>
+    <details><summary>保存按钮不可用，或提示未知不得按零处理</summary><p>先看高亮行与字段。补齐真实名称、单台数量和单价；数量须大于零，单价不可为负。真实免费料可明确填 0，未知价量留空会阻止相关写入。未分模块可以留“待研发”。全量 SKU 无法唯一对应时，用保留原行身份的表或明确对应关系，不能用合并同名行来绕过。</p></details>
+    <details><summary>粘贴失败，或保存后校验不一致</summary><p>越过现有行列、输入非法数字或跨出当前模块时整批粘贴拒绝；缩小粘贴范围或切回连续表格。保存后读回不一致会回滚，按高亮的具体字段检查；不要反复点保存。如依据已变化，重新读取最新 BOM 并核对草稿后再保存。</p></details>
+    <details><summary>AI 没有输出，或出现“本轮未完成”</summary><p>先看阶段、用时、消息采纳状态及最后一个工具回执。到设置 → 本地 AI 检测服务和模型；普通 API 测试只说明接口可用，“DSH 全链路自检”还会用仿真 Excel 验证读取、计算、续答和生成文件。保留未完成内容，查清是否已有实际写入后再继续，避免重复执行。</p></details>
+    <details><summary>洞察调用失败，或一直低置信</summary><p>在设置 → 本地 AI 中分别检查搜索服务和大模型服务配置；例如 Serper 负责搜索，DeepSeek 负责研判，二者不是同一服务。看安全审计里的实际请求、日期和失败原因。过时、矛盾或缺少关键维度的来源会降低置信度；可补公司历史或要求按缺口继续研究，不能直接把低置信改成高置信。</p></details>
+    <details><summary>保存结果不明，想保护数据</summary><p>先回到项目看当前状态与“导入记录／撤回”；设置 → 数据管理还可查看 AI 写入恢复点、未明状态和整库备份。未明状态先核对，确认失败或需要恢复后再操作。备份使用程序的数据管理入口，运行时不要只复制一个数据库文件代替完整备份。</p></details>
+  </section>
+  <footer>说明可离线查看。打开入口：左下角“设置 · 使用说明” → 功能介绍 / 使用说明。</footer>
+</main>
 </body>
 </html>

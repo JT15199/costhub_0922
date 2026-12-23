@@ -1,4 +1,4 @@
-import { auditPromptStrict } from './security';
+import { auditPromptStrict, LOCAL_BUSINESS_FIELD_VALUE_RE } from './security';
 import type { ContextMetadata } from './contextMetadata';
 
 export type PrivacyClassification = 'public' | 'sensitive' | 'unknown';
@@ -70,7 +70,7 @@ export function detectLocalBusinessSignals(text: string): string[] {
   if (/\d+(?:\.\d+)?\s*(?:元|万元|亿元)/.test(value)) hits.push('金额（元）');
   if (/(?:成本|单价|采购价|报价|毛利|利润|底价)\s*[:：]?\s*[¥￥]?\s*\d+(?:\.\d+)?/.test(value)) hits.push('成本类数字');
   if (/\b[A-Z]{1,3}[-_]?\d{2,3}\b/.test(value)) hits.push('项目/产品短码');
-  if (/(?:项目代号|项目编号|料号|物料编码|成本基线|内部成本|目标成本|BOM)/i.test(value)) hits.push('内部业务字段');
+  if (LOCAL_BUSINESS_FIELD_VALUE_RE.test(value) || /(?:内部敏感词|底价|历史最低价)/i.test(value)) hits.push('内部业务字段');
   if (/[\u4e00-\u9fa5]{2,6}(?:科技|电子|半导体|光电|精密|股份|集团|实业|光学|模具|塑胶|五金|有限公司|公司|厂)/.test(value)) hits.push('公司/厂家名称');
   if (/(?:[A-Za-z]:\\|\\\\[A-Za-z0-9._-]+\\)/.test(value)) hits.push('本地路径');
   if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(value)) hits.push('私钥');
@@ -141,7 +141,7 @@ const REGEX_GUARD_PATTERNS: Array<{ code: string; re: RegExp }> = [
   { code: 'email', re: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i },
   { code: 'phone', re: /(?:\+?86[- ]?)?1[3-9]\d{9}\b/ },
   { code: 'local_path', re: /(?:[A-Za-z]:\\|\\\\[A-Za-z0-9._-]+\\|\/(?:Users|home|private|var|tmp)\/)/ },
-  { code: 'business_sensitive_term', re: /供应商|报价|成本|目标成本|底价|BOM|料号|项目编号|成本基线|议价|历史最低价|内部敏感词/iu },
+  { code: 'business_sensitive_term', re: /目标成本|底价|历史最低价|内部敏感词/iu },
 ];
 
 function unique(values: string[]) {
@@ -219,7 +219,7 @@ export function deriveContextSourceTypes(messages: unknown[]): string[] {
       : String(message?.content || '');
     // 工作状态注入与本地工具回填都带这些标题；出现即说明上下文里有本地库数据。
     // （标题与 contextBuilder.projectWorkingState / 各本地提示词保持一致，改标题时要同步这里）
-    if (/【CostHub 结构化工作状态】|【工作状态|【本机内部事实|【长期记忆|【用户目标|本机内部数据/.test(text)) types.add('private_workspace');
+    if (/【CostHub 结构化工作状态】|【工作状态|【本机内部事实|【长期记忆|【本机用户记忆|【用户目标|本机内部数据/.test(text)) types.add('private_workspace');
   }
   return [...types];
 }

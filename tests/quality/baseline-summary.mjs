@@ -117,7 +117,7 @@ const OBSERVED_EXIT_CODES = {
 };
 
 const BASELINE_NOTES = {
-  lint: '113 errors / 149 warnings。其中 107 个 error 是 eslint 扫描被 gitignore 的 .build-portable/ 打包产物产生的 Parsing error（配置噪声，非源码问题）；src+tests 单独跑为 6 errors / 149 warnings，6 个 error 均为 react-hooks「Cannot access refs during render」。',
+  lint: '6 errors / 148 warnings。eslint.config.js 会忽略 .build-portable/ 与 artifacts/quality 生成产物；6 个源码 error 均为 react-hooks「Cannot access refs during render」。',
   vitest: '首次运行失败：src/__tests__/costPackage.test.ts 冷导入超过 5s 默认超时（Test timed out in 5000ms）。随后单独运行 3/3 通过、全量运行连续 3/3 通过 → 判定为 CPU 争用抖动而非正确性缺陷。',
   build: '前端构建通过；注意 tsc -b 会捕获 JSX 结构错误（本轮 Harness 自身新增代码曾触发一次并在提交前修复）。',
 };

@@ -1,9 +1,14 @@
+import { formatMoney } from '../formatMoney';
+import { Alert, message } from '../uiFeedback';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Card, Empty, Select, Spin, Tag, message } from 'antd';
+import { Button, Card, Empty, Select, Spin, Tag } from 'antd';
 import { freezeProjectStage, getCostLayerSummary, getProjectBOMVersions, getProjectTargetVersions, getTenderDecision, getTenderOverview, getWorkLogs } from '../db';
 import { bomExtendedCostStrict } from '../ai/contracts';
-import ReactECharts from 'echarts-for-react/esm/core';
+import ReactECharts from './InteractiveChart';
 import echarts from '../echartsSetup';
+import { projectDecisionQueue } from '../projectDecisionQueue';
+import { savingAmounts, savingDetail } from '../savingConfirmation';
+import {usePageActivity} from '../pageActivity';
 
 type Props = {
   project: any;
@@ -15,6 +20,9 @@ type Props = {
   suppliers?: any[];
   referenceProject?: any;
   referenceBoms?: any[];
+  compact?: boolean;
+  configurationBasis?: string;
+  onOpen?: (tab: string) => void;
 };
 
 const LAYER_LABELS: Record<string, string> = { material: '物料', packaging: '包材', odm_processing: 'ODM加工费' };
@@ -22,7 +30,7 @@ const STAGES = ['Charter', 'CDCP', 'PDCP', 'ADCP', '量产后降本'];
 
 function money(value: unknown) {
   if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) return '待补证据';
-  return `¥${Number(value).toFixed(2)}`;
+  return `¥${formatMoney(Number(value))}`;
 }
 
 function stageOf(project: any) {
@@ -31,7 +39,8 @@ function stageOf(project: any) {
   return project?.status === '已完成' ? '量产后降本' : 'Charter';
 }
 
-export default function ProjectOverviewPanel({ project, boms, targets, measures, reviews, snapshots, suppliers = [], referenceProject, referenceBoms = [] }: Props) {
+export default function ProjectOverviewPanel({ project, boms, targets, measures, reviews, snapshots, suppliers = [], referenceProject, referenceBoms = [], compact=false, configurationBasis, onOpen }: Props) {
+  const pageActive=usePageActivity();
   const [summary, setSummary] = useState<any>(null);
   const [versions, setVersions] = useState<any[]>([]);
   const [targetVersions, setTargetVersions] = useState<any[]>([]);
@@ -46,13 +55,13 @@ export default function ProjectOverviewPanel({ project, boms, targets, measures,
   const loadSeq = useRef(0);
 
   useEffect(() => {
-    if (!project?.id) return;
+    if (!pageActive || !project?.id) return;
     const seq = ++loadSeq.current;
     setLoading(true);
     setError('');
     setStage(stageOf(project));
     setTimelineSnapshots(snapshots);
-    Promise.all([getCostLayerSummary(project.id), getProjectBOMVersions(project.id), getProjectTargetVersions(project.id), getTenderOverview(project.id), getTenderDecision(project.id), getWorkLogs('', '', '', '', Number(project.id))])
+    Promise.all([getCostLayerSummary(project.id), getProjectBOMVersions(project.id), compact ? Promise.resolve([]) : getProjectTargetVersions(project.id), getTenderOverview(project.id), getTenderDecision(project.id), compact ? Promise.resolve([]) : getWorkLogs('', '', '', '', Number(project.id))])
       .then(([nextSummary, nextVersions, nextTargetVersions, nextTenderOverview, nextTenderDecision, nextWorkLogs]) => {
         if (seq !== loadSeq.current) return;
         setSummary(nextSummary);
@@ -64,15 +73,16 @@ export default function ProjectOverviewPanel({ project, boms, targets, measures,
       })
       .catch((reason: any) => { if (seq === loadSeq.current) setError(String(reason?.message || reason || '项目总览载入失败')); })
       .finally(() => { if (seq === loadSeq.current) setLoading(false); });
-  }, [project, project?.id, project?.stage, project?.project_stage, project?.status, boms.length, snapshots]);
+    return () => { loadSeq.current++; };
+  }, [project, project?.id, project?.stage, project?.project_stage, project?.status, boms, snapshots, compact,pageActive]);
 
   const latestFrozen = versions.find(version => version.status === 'frozen');
   const latestTarget = targetVersions.find(version => version.status === 'frozen') || targetVersions[0];
-  const targetCost = Number(latestTarget?.target_cost || targets.reduce((sum, row) => sum + Number(row.target_cost || 0), 0));
-  const openMeasures = measures.filter(row => !['已完成', '已实现', '未实现', '放弃', '完成', 'closed'].includes(row.status));
-  const forecastSaving = measures.reduce((sum, row) => sum + Number(row.forecast_saving || 0), 0);
-  const realizedSaving = measures.reduce((sum, row) => sum + Number(row.realized_saving || 0), 0);
-  const lowestQuote = Number(tenderOverview?.summary?.bestFullQuote || 0) > 0 ? { quoted_price: tenderOverview.summary.bestFullQuote, supplier_name: tenderDecision?.selectedSupplier || '当前轮最低报价' } : suppliers.filter(row => Number(row.quoted_price) > 0).sort((a, b) => Number(a.quoted_price) - Number(b.quoted_price))[0];
+  const targetCost = Number(latestTarget?.target_cost || project.financial_target_cost || targets.reduce((sum, row) => sum + Number(row.target_cost || 0), 0));
+  const openMeasures = measures.filter(row => !['已完成', '已实现', '已取消', '未实现', '放弃', '完成', 'closed'].includes(row.status));
+  const realizedSaving = measures.reduce((sum,row) => { const detail=savingDetail(row.saving_detail_json);return sum+(detail ? savingAmounts(detail).actual ?? 0 : 0); },0);
+  const priorityTasks = projectDecisionQueue(project,boms,summary?.missingCostRows || [],tenderOverview?.batches || [],measures);
+  const lowestQuote = Number(tenderOverview?.summary?.bestFullQuote || 0) > 0 ? { quoted_price: tenderOverview.summary.bestFullQuote, supplier_name: '当前轮最低可比报价' } : suppliers.filter(row => Number(row.quoted_price) > 0).sort((a, b) => Number(a.quoted_price) - Number(b.quoted_price))[0];
   const currentStage = stage;
   const nextStage = STAGES[Math.min(STAGES.indexOf(currentStage) + 1, STAGES.length - 1)];
   const domainRows = useMemo(() => {
@@ -107,17 +117,17 @@ export default function ProjectOverviewPanel({ project, boms, targets, measures,
     yAxis: { type: 'category', data: domainChartRows.map(row => row.domain), axisLabel: { fontSize: 10, color: '#52667d' }, axisTick: { show: false } },
     series: [{ name: '当前成本', type: 'bar', barMaxWidth: 12, data: domainChartRows.map(row => row.current) }, { name: '目标成本', type: 'bar', barMaxWidth: 12, data: domainChartRows.map(row => row.target) }],
   }), [domainChartRows]);
-  const trendChartRows = useMemo(() => [...timelineSnapshots].filter(row => Number(row.total_cost || 0) > 0).sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))).slice(-8), [timelineSnapshots]);
+  const trendChartRows = useMemo(() => [...timelineSnapshots].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))), [timelineSnapshots]);
   const trendChartOption = useMemo(() => ({
     animationDuration: 500,
     color: ['#2f6fed'],
     tooltip: { trigger: 'axis', valueFormatter: (value: number) => money(value) },
     grid: { left: 52, right: 16, top: 18, bottom: 28 },
-    xAxis: { type: 'category', boundaryGap: false, data: trendChartRows.map(row => String(row.created_at || '').slice(5, 10)), axisLabel: { fontSize: 10, color: '#8a9bb0' }, axisLine: { lineStyle: { color: '#dbe3ed' } } },
+    xAxis: { type: 'category', boundaryGap: false, data: trendChartRows.map(row => String(row.created_at || '')), axisLabel: { fontSize: 10, color: '#8a9bb0', formatter: (value: string) => value.slice(5, 10) }, axisLine: { lineStyle: { color: '#dbe3ed' } } },
     yAxis: { type: 'value', axisLabel: { fontSize: 10, color: '#8a9bb0', formatter: (value: number) => `¥${value}` }, splitLine: { lineStyle: { color: '#edf1f6' } } },
-    series: [{ name: '标准成本', type: 'line', smooth: true, showSymbol: true, symbolSize: 7, data: trendChartRows.map(row => Number(row.total_cost || 0)), lineStyle: { width: 3 }, areaStyle: { opacity: 0.12 } }],
+    series: [{ name: '标准成本', type: 'line', smooth: true, showSymbol: true, symbolSize: 7, data: trendChartRows.map(row => row.cost_status === 'unknown' || row.total_cost == null || row.total_cost === '' || !Number.isFinite(Number(row.total_cost)) || Number(row.total_cost) < 0 ? null : Number(row.total_cost)), lineStyle: { width: 3 }, areaStyle: { opacity: 0.12 } }],
   }), [trendChartRows]);
-  const specDiffCount = referenceProject ? ['screen_size', 'resolution', 'refresh_rate', 'panel_type', 'specs'].filter(key => String(project?.[key] || '') !== String(referenceProject?.[key] || '')).length : null;
+  const specDiffCount = referenceProject ? ['category', ...(project?.category === '显示器' ? ['screen_size', 'resolution', 'refresh_rate', 'panel_type'] : []), 'category_specs', 'specs'].filter(key => String(project?.[key] || '') !== String(referenceProject?.[key] || '')).length : null;
   const completeness = useMemo(() => {
     const checks = [boms.length > 0, !summary?.missingCostRows?.length, boms.every(row => Boolean(row.module_name)), Boolean(targetCost), Boolean(latestFrozen), Boolean(tenderOverview?.batches?.length)];
     return Math.round(checks.filter(Boolean).length / checks.length * 100);
@@ -135,15 +145,24 @@ export default function ProjectOverviewPanel({ project, boms, targets, measures,
   const freezeStage = async () => {
     setFreezingStage(true);
     try { await freezeProjectStage(Number(project.id), stage); message.success(`已冻结阶段：${stage}`); const [nextSnapshots, nextWorkLogs] = await Promise.all([import('../db').then(db => db.getProjectCostSnapshots(Number(project.id))), getWorkLogs('', '', '', '', Number(project.id))]); setTimelineSnapshots(nextSnapshots); setWorkLogs(nextWorkLogs); window.dispatchEvent(new CustomEvent('costhub-project-saved', { detail: { projectId: project.id } })); window.dispatchEvent(new CustomEvent('costhub-project-bom-updated')); }
-    catch (reason: any) { message.error(`阶段冻结失败：${String(reason?.message || reason).slice(0, 120)}`); }
+    catch (reason: any) { message.error(`阶段冻结失败：${String(reason?.message || reason)}`); }
     finally { setFreezingStage(false); }
   };
 
   if (!project?.id) return <Empty description="请选择项目" />;
-  if (loading && !summary) return <div className="project-overview-loading"><Spin tip="载入项目总览…" /></div>;
+  if (loading && !summary) return <div className={compact ? 'project-brief-loading' : 'project-overview-loading'}><Spin /></div>;
   if (error && !summary) return <Alert type="error" showIcon message="项目总览载入失败" description={error} />;
   const layers = summary?.missingCostRows?.length ? {} : (summary?.layers || { material: 0, packaging: 0, odm_processing: 0 });
   const gap = targetCost > 0 && summary?.standardCost != null ? Number(summary.standardCost) - targetCost : null;
+
+  if (compact) return <section className="project-brief" aria-label="项目当前成本与待办">
+    <dl className="project-brief-facts">
+      <div><dt>报价记录</dt><dd>{tenderOverview?.batches?.length || 0} 批报价</dd></div>
+      <div><dt>BOM 依据</dt><dd>{configurationBasis || `${boms.length} 行当前 BOM`}</dd></div>
+    </dl>
+    {error && <Alert type="warning" message="项目摘要刷新失败，以下为上次读取的数据" description={error} />}
+    {priorityTasks.length > 0 && <div className="project-priority-list" aria-label="优先处理"><strong>待处理</strong>{priorityTasks.slice(0,3).map(task => <button type="button" key={task.key} title={task.detail} onClick={() => { if(onOpen)onOpen(task.tab);else window.dispatchEvent(new CustomEvent('costhub-open-project',{detail:{pid:project.id,tab:task.tab}})); }}><span>{task.title}</span><b aria-hidden="true">→</b></button>)}{priorityTasks.length > 3 && <small>另有 {priorityTasks.length - 3} 项</small>}</div>}
+  </section>;
 
   return (
     <section className="project-overview-panel" aria-labelledby="project-overview-title">
@@ -151,10 +170,13 @@ export default function ProjectOverviewPanel({ project, boms, targets, measures,
         <div><span className="eyebrow">项目决策摘要</span><h2 id="project-overview-title">当前阶段：{currentStage}</h2><p>下一节点：{nextStage} · 数据以当前 BOM、冻结版本和已确认目标为准</p></div>
         <div className="project-overview-stage-actions"><Select size="small" value={stage} onChange={setStage} options={STAGES.map(value => ({ value, label: value }))} aria-label="项目阶段" /><Button size="small" type="primary" loading={freezingStage} onClick={() => void freezeStage()}>冻结阶段</Button>{latestFrozen ? <Tag color="green">已冻结 {latestFrozen.version_name || `BOM v${latestFrozen.version_no}`}</Tag> : <Tag color="orange">尚未冻结 BOM</Tag>}</div>
       </div>
+      <Card size="small" title="本项目优先处理">
+        {priorityTasks.length ? <div className="overview-layer-list">{priorityTasks.slice(0,5).map(task => <div className="overview-layer-row" key={task.key}><div><strong>{task.title}</strong><p>{task.detail}</p></div><Button onClick={() => window.dispatchEvent(new CustomEvent('costhub-open-project',{ detail:{ pid:project.id,tab:task.tab } }))}>去处理</Button></div>)}</div> : <p>暂无阻断事项，可进入报价审核对照历史轮次，或用成本长城核对竞品投入。</p>}
+      </Card>
       <div className="project-overview-kpi-grid">
         <Card size="small"><span className="overview-kpi-label">标准成本</span><strong className="overview-kpi-value">{money(summary?.standardCost)}</strong><small>可分解 {money(summary?.decomposable)} + 平台费 {money(summary?.platformFee)}</small></Card>
         <Card size="small"><span className="overview-kpi-label">目标差距</span><strong className={`overview-kpi-value ${gap !== null && gap > 0 ? 'is-danger' : gap === null ? '' : 'is-good'}`}>{targetCost ? money(gap) : '未设目标'}</strong><small>{targetCost ? (gap === null ? '成本证据未完整' : gap > 0 ? '高于当前冻结目标' : '已达目标') : '先确认基线和目标版本'}</small></Card>
-        <Card size="small"><span className="overview-kpi-label">开放措施</span><strong className="overview-kpi-value">{openMeasures.length}</strong><small>预计节省 {money(forecastSaving)} · 已实现 {money(realizedSaving)}</small></Card>
+        <Card size="small"><span className="overview-kpi-label">开放措施</span><strong className="overview-kpi-value">{openMeasures.length}</strong><small>人工确认实际采购收益 {money(realizedSaving)}；需核对措施是否重叠</small></Card>
         <Card size="small"><span className="overview-kpi-label">最低整机报价</span><strong className="overview-kpi-value">{lowestQuote ? money(lowestQuote.quoted_price) : '暂无'}</strong><small>{lowestQuote?.supplier_name || '等待供应商报价'}</small></Card>
       </div>
       <div className="overview-visual-grid">
@@ -165,7 +187,7 @@ export default function ProjectOverviewPanel({ project, boms, targets, measures,
           {domainChartRows.length ? <ReactECharts echarts={echarts} option={domainChartOption} notMerge style={{ height: 210 }} /> : <div className="overview-chart-empty">暂无领域成本数据</div>}
         </Card>
         <Card size="small" title="标准成本版本趋势" className="overview-chart-wide">
-          {trendChartRows.length > 1 ? <ReactECharts echarts={echarts} option={trendChartOption} notMerge style={{ height: 210 }} /> : <div className="overview-chart-empty">冻结多个成本版本后显示趋势</div>}
+          {trendChartRows.length > 1 ? <ReactECharts aria-label="标准成本版本趋势" echarts={echarts} option={trendChartOption} notMerge style={{ height: 210 }} /> : <div className="overview-chart-empty">冻结多个成本版本后显示趋势</div>}
         </Card>
       </div>
       <div className="overview-detail-grid">

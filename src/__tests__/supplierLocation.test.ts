@@ -1,7 +1,14 @@
 ﻿import { describe, expect, it } from 'vitest';
-import { supplierLocationFromProfile } from '../components/supplierLocation';
+import { supplierLocationFromProfile,supplierCityOptions,supplierCityMatchesProvince } from '../components/supplierLocation';
 
 describe('supplierLocationFromProfile', () => {
+  it('filters cities by the selected province, accepts province/city suffixes and rejects a known mismatched city',()=>{
+    expect(supplierCityOptions('广东省').map(row=>row.value)).toContain('深圳');expect(supplierCityOptions('广东省').map(row=>row.value)).not.toContain('杭州');
+    expect(supplierCityOptions('浙江').map(row=>row.value)).toContain('杭州');expect(supplierCityOptions('浙江').map(row=>row.value)).not.toContain('深圳');
+    expect(supplierCityMatchesProvince('浙江省','杭州市')).toBe(true);expect(supplierCityMatchesProvince('浙江','深圳市')).toBe(false);
+    expect(supplierCityOptions('广西壮族自治区').map(row=>row.value)).toContain('南宁');expect(supplierCityMatchesProvince('宁夏回族自治区','深圳市')).toBe(false);
+    expect(supplierCityMatchesProvince('海外','自定义地点')).toBe(true);
+  });
   it('maps explicit coordinates as exact', () => {
     expect(supplierLocationFromProfile({ province: '广东省', city: '深圳市', longitude: 114.05, latitude: 22.55 })).toMatchObject({
       longitude: 114.05, latitude: 22.55, precision: 'exact', city: '深圳市',

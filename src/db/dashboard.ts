@@ -8,7 +8,7 @@ import { bomPriceState, bomQuantityState } from '../ai/contracts';
 
 
 // ==================== Dashboard ====================
-export async function getDashboardStats() {
+export async function getDashboardStats(projectCosts?:{projectId:number;cost:number|null}[]) {
   const d = await getDb();
   const totalParts = (await d.select<{ c: number }[]>('SELECT COUNT(*) as c FROM parts'))[0].c;
   const totalProjects = (await d.select<{ c: number }[]>('SELECT COUNT(*) as c FROM projects WHERE COALESCE(is_deleted, 0) = 0'))[0].c;
@@ -16,7 +16,9 @@ export async function getDashboardStats() {
   const totalCompetitors = (await d.select<{ c: number }[]>('SELECT COUNT(*) as c FROM competitors'))[0].c;
   const projects = await d.select<{ id: number }[]>('SELECT id FROM projects WHERE COALESCE(is_deleted, 0) = 0');
   let totalCost = 0; let incompleteProjects = 0;
+  const known=projectCosts?new Map(projectCosts.map(row=>[row.projectId,row.cost])):null;
   for (const p of projects) {
+    if(known){const cost=known.get(p.id);if(cost==null || !Number.isFinite(cost)){incompleteProjects++;continue;}totalCost+=cost;continue;}
     const boms = await getProjectBOMs(p.id);
     if (boms.length === 0 || boms.some((b: any) => bomPriceState(b) !== 'confirmed' || bomQuantityState(b) !== 'confirmed')) { incompleteProjects++; continue; }
     totalCost += boms.reduce((s, b: any) => s + Number(b.part_cost || 0) * (b.quantity == null ? 1 : Number(b.quantity)), 0);

@@ -25,7 +25,6 @@ dist-ssr
 
 # Rust / Tauri
 src-tauri/target/
-src-tauri/icons/
 
 # Database
 *.db
@@ -64,3 +63,35 @@ __pycache__/
 # 本机数据库备份与历史（含真实项目/BOM/供应商/成本，属于私有业务数据，绝不外传）
 data/backups/
 data/database-history/
+
+# 本机验收副本、权限恢复记录、私有台账及导出成品
+/.native-temp/
+/.acl-recovery/
+/outputs/
+/docs/*-acceptance-20*/
+
+# 本机配置和数据库副本
+/.env
+/.env.*
+!/.env.example
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db.previous-*
+
+# Local-only files and generated fixtures
+/data/
+/tests/agent-upgrade/fixtures/
+.env*
+*.pem
+*.key
+*.xlsx
+*.xls
+*.csv
+*.pdf
+*.pptx
+*.zip
+*.exe
+*.db.*
+*.sqlite3-*

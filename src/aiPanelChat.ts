@@ -1,18 +1,25 @@
 // 右侧 AI 互动窗 · 会话持久化（v2.3.19，2026-08-18 用户：功能页右侧放 AI 互动窗，替代独立本地 AI 助手页）
 // 仅会话存取（local_ai_sessions / local_ai_messages）；对话引擎复用 thinkEngine.runThinkLoop（文本协议+全部工具）
 import { getDb } from './db';
+import type { QuoteView } from './quoteView';
+import type { UploadedQuote, PreparedQuoteComparison } from './quoteFileTask';
 
 export interface ChatMessage { id?: number; role: 'user' | 'assistant'; content: string; reasoning?: string; artifacts_json?: string; created_at?: string; }
-export interface Session { id: number; title: string; updated_at: string; pi_state_json?: string; }
+export interface Session { id: number; title: string; updated_at: string; pi_state_json?: string; project_binding?:string; pinned?:string; }
 
 let agentTablesReady: Promise<void> | undefined;
+let agentTablesDb: Awaited<ReturnType<typeof getDb>> | undefined;
 async function ensureAgentTables() {
-  if (!agentTablesReady) agentTablesReady = (async () => {
-    const db = await getDb();
-    await db.execute(`CREATE TABLE IF NOT EXISTS local_ai_session_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, event_id TEXT NOT NULL UNIQUE, run_id TEXT DEFAULT '', seq INTEGER NOT NULL DEFAULT 0, event_type TEXT NOT NULL, payload_json TEXT NOT NULL DEFAULT '{}', created_at TEXT DEFAULT (datetime('now','localtime')))`);
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_local_ai_session_events_session ON local_ai_session_events(session_id, id)');
-    await db.execute(`CREATE TABLE IF NOT EXISTS local_ai_action_ledger (action_id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, run_id TEXT DEFAULT '', tool_id TEXT NOT NULL, args_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL, result_json TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')), updated_at TEXT DEFAULT (datetime('now','localtime')))`);
-  })();
+  const db = await getDb();
+  if (agentTablesDb !== db) {
+    agentTablesDb = db;
+    agentTablesReady = (async () => {
+      await db.execute(`CREATE TABLE IF NOT EXISTS local_ai_session_events (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, event_id TEXT NOT NULL UNIQUE, run_id TEXT DEFAULT '', seq INTEGER NOT NULL DEFAULT 0, event_type TEXT NOT NULL, payload_json TEXT NOT NULL DEFAULT '{}', created_at TEXT DEFAULT (datetime('now','localtime')))`);
+      await db.execute("CREATE TABLE IF NOT EXISTS local_ai_quote_drafts (session_id INTEGER PRIMARY KEY, originals TEXT NOT NULL, view_json TEXT NOT NULL)");
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_local_ai_session_events_session ON local_ai_session_events(session_id, id)');
+      await db.execute(`CREATE TABLE IF NOT EXISTS local_ai_action_ledger (action_id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, run_id TEXT DEFAULT '', tool_id TEXT NOT NULL, args_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL, result_json TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')), updated_at TEXT DEFAULT (datetime('now','localtime')))`);
+    })().catch(error => { if (agentTablesDb === db) { agentTablesDb = undefined; agentTablesReady = undefined; } throw error; });
+  }
   return agentTablesReady;
 }
 
@@ -21,6 +28,9 @@ export interface PiAction { action_id: string; session_id: number; run_id: strin
 
 export async function loadSessions(): Promise<Session[]> {
   return (await getDb()).select<Session[]>("SELECT * FROM local_ai_sessions ORDER BY updated_at DESC LIMIT 60");
+}
+export async function loadSession(id: number): Promise<Session | undefined> {
+  return (await (await getDb()).select<Session[]>('SELECT * FROM local_ai_sessions WHERE id=?', [id]))[0];
 }
 export async function newSession(title: string): Promise<number> {
   const r = await (await getDb()).execute("INSERT INTO local_ai_sessions (title) VALUES (?)", [title]);
@@ -32,6 +42,7 @@ export async function deleteSession(id: number) {
   await ensureAgentTables();
   await db.execute("DELETE FROM local_ai_session_events WHERE session_id=?", [id]);
   await db.execute("DELETE FROM local_ai_action_ledger WHERE session_id=?", [id]);
+  await clearQuoteDraft(id);
   await db.execute("DELETE FROM local_ai_sessions WHERE id=?", [id]);
 }
 export async function loadMessages(sessionId: number): Promise<ChatMessage[]> {
@@ -39,8 +50,21 @@ export async function loadMessages(sessionId: number): Promise<ChatMessage[]> {
 }
 export async function saveMsg(sessionId: number, role: string, content: string, reasoning = '', artifacts: unknown[] = []) {
   const db = await getDb();
-  await db.execute("INSERT INTO local_ai_messages (session_id,role,content,reasoning,artifacts_json) VALUES (?,?,?,?,?)", [sessionId, role, content, reasoning, JSON.stringify(artifacts)]);
+  const saved = await db.execute("INSERT INTO local_ai_messages (session_id,role,content,reasoning,artifacts_json) VALUES (?,?,?,?,?)", [sessionId, role, content, reasoning, JSON.stringify(artifacts)]);
   await db.execute("UPDATE local_ai_sessions SET updated_at=datetime('now','localtime') WHERE id=?", [sessionId]);
+  return saved.lastInsertId;
+}
+
+export async function saveMessageArtifacts(sessionId: number, messageId: number, artifacts: unknown[]) {
+  await (await getDb()).execute('UPDATE local_ai_messages SET artifacts_json=? WHERE session_id=? AND id=?', [JSON.stringify(artifacts), sessionId, messageId]);
+}
+
+export async function saveAssistantProgress(sessionId: number, messageId: number, content: string, reasoning: string, artifacts: unknown[]) {
+  const updated = await (await getDb()).execute(
+    "UPDATE local_ai_messages SET content=?, reasoning=?, artifacts_json=? WHERE session_id=? AND id=? AND role='assistant'",
+    [content, reasoning, JSON.stringify(artifacts), sessionId, messageId],
+  );
+  if (updated.rowsAffected !== 1) throw new Error('本轮助手记录已不存在');
 }
 
 export async function savePiState(sessionId: number, state: string) {
@@ -96,6 +120,16 @@ export async function preparePiAction(actionId: string, sessionId: number, runId
   return rows[0] || null;
 }
 
+/** Atomically gives one caller the right to execute a prepared action. */
+export async function claimPiAction(actionId: string): Promise<boolean> {
+  await ensureAgentTables();
+  const result = await (await getDb()).execute(
+    "UPDATE local_ai_action_ledger SET status='executing', updated_at=datetime('now','localtime') WHERE action_id=? AND status='prepared'",
+    [actionId],
+  );
+  return Number(result.rowsAffected) === 1;
+}
+
 export async function updatePiAction(actionId: string, status: PiActionStatus, result: unknown = '') {
   await ensureAgentTables();
   await (await getDb()).execute("UPDATE local_ai_action_ledger SET status=?, result_json=?, updated_at=datetime('now','localtime') WHERE action_id=?", [status, JSON.stringify(result ?? ''), actionId]);
@@ -113,11 +147,16 @@ export async function getUnfinishedPiActions(sessionId: number): Promise<PiActio
 }
 
 /** 搜索会话：按消息内容/标题关键词匹配（2026-08-19 用户：会话可搜索） */
-export async function searchSessions(keyword: string): Promise<Session[]> {
-  const k = String(keyword || '').trim();
-  if (!k) return loadSessions();
-  const d = await getDb();
-  return d.select<Session[]>('SELECT DISTINCT s.* FROM local_ai_sessions s JOIN local_ai_messages m ON m.session_id = s.id WHERE m.content LIKE ? OR s.title LIKE ? ORDER BY s.updated_at DESC LIMIT 30', ['%' + k + '%', '%' + k + '%']);
+export async function searchSessions(keyword:string, project=''):Promise<Session[]> {
+  const k=keyword.trim();
+  return (await getDb()).select<Session[]>(`SELECT s.id,s.title,s.updated_at,b.value AS project_binding,p.value AS pinned
+    FROM local_ai_sessions s
+    LEFT JOIN settings b ON b.key='ai_dsh_project_context_' || s.id
+    LEFT JOIN settings p ON p.key='ai_chat_pin_' || s.id
+    WHERE (?='' OR COALESCE(b.value,'unknown')=?)
+    AND (?='' OR instr(lower(s.title),lower(?))>0 OR EXISTS
+      (SELECT 1 FROM local_ai_messages m WHERE m.session_id=s.id AND instr(lower(m.content),lower(?))>0))
+    ORDER BY COALESCE(p.value,'0') DESC,s.updated_at DESC,s.id DESC LIMIT 100`,[project,project,k,k,k]);
 }
 
 const stateMessageText = (message: any) => Array.isArray(message?.content)
@@ -129,13 +168,15 @@ export async function searchSessionHistory(sessionId: number, keyword: string, l
   const query = String(keyword || '').trim();
   if (!query) return { sessionId, matches: [] };
   const db = await getDb();
-  const max = Math.max(1, Math.min(Number(limit) || 8, 20));
+  const max = Math.floor(Math.max(1, Math.min(Number(limit) || 8, 20)));
   const needle = query.toLocaleLowerCase();
   const matches: any[] = [];
-  const messages = await db.select<any[]>('SELECT id, role, content, created_at FROM local_ai_messages WHERE session_id=? ORDER BY id', [sessionId]);
+  const messages = await db.select<any[]>('SELECT id, role, content, reasoning, artifacts_json, created_at FROM local_ai_messages WHERE session_id=? ORDER BY id', [sessionId]);
   for (const row of messages) {
-    if (String(row.content || '').toLocaleLowerCase().includes(needle)) {
-      matches.push({ reference: `message:${row.id}`, role: row.role, createdAt: row.created_at, preview: String(row.content || '').slice(0, 600) });
+    const source = [row.content, row.artifacts_json, row.reasoning].map(value => String(value || '')).find(value => value.toLocaleLowerCase().includes(needle));
+    if (source !== undefined) {
+      const start = Math.max(0, source.toLocaleLowerCase().indexOf(needle) - 160);
+      matches.push({ reference: `message:${row.id}`, role: row.role, createdAt: row.created_at, preview: source.slice(start, start + 600) });
       if (matches.length >= max) return { sessionId, matches };
     }
   }
@@ -239,4 +280,40 @@ async function sampleEvidenceReferences(sessionId: number): Promise<string[]> {
     for (const row of events) samples.push(`event:${row.id}`);
   } catch { /* 取不到示例不影响主流程 */ }
   return samples;
+}
+
+// Keep a single private draft per chat, separate from the messages sent to the model.
+export type QuoteDraft=Pick<PreparedQuoteComparison,'choices'> & {
+  projectId?:number; label?:string;
+  views:QuoteView[]; hashes:string[]; receipt?:{collectionId:string;added:number};
+};
+export async function saveQuoteDraft(id:number,state:QuoteDraft,files?:UploadedQuote[]){
+  await ensureAgentTables();
+  const db=await getDb(),view=JSON.stringify(state);
+  const result=files ? await db.execute(
+    'INSERT OR REPLACE INTO local_ai_quote_drafts(session_id,originals,view_json) SELECT id,?,? FROM local_ai_sessions WHERE id=?',
+    [JSON.stringify(files.map(({name,sourceBase64})=>({name,sourceBase64}))),view,id])
+    :await db.execute('UPDATE local_ai_quote_drafts SET view_json=? WHERE session_id=?',[view,id]);
+  if(!result.rowsAffected)throw new Error('会话已变化');
+}
+export async function recentQuoteDrafts(projectId?:number|null){
+  await ensureAgentTables();
+  return (await getDb()).select<{id:number;label:string}[]>(`SELECT s.id, json_extract(q.view_json,'$.label') AS label
+    FROM local_ai_quote_drafts q JOIN local_ai_sessions s ON q.session_id=s.id
+    WHERE json_valid(q.view_json) AND json_extract(q.view_json,'$.projectId')=? AND length(json_extract(q.view_json,'$.label'))>0
+    ORDER BY s.updated_at DESC,s.id DESC LIMIT 5`,[projectId || 0]);
+}
+export async function quoteDraftExists(id:number){
+  await ensureAgentTables();
+  return (await (await getDb()).select<unknown[]>('SELECT session_id FROM local_ai_quote_drafts WHERE session_id=?',[id])).length>0;
+}
+export async function loadQuoteDraft(id:number){
+  await ensureAgentTables();
+  const [row]=await (await getDb()).select<{originals:string;view_json:string}[]>('SELECT originals,view_json FROM local_ai_quote_drafts WHERE session_id=?',[id]);
+  if(!row)throw new Error('比价草稿已清除');
+  return {state:JSON.parse(row.view_json) as QuoteDraft,files:JSON.parse(row.originals) as UploadedQuote[]};
+}
+export async function clearQuoteDraft(id:number){
+  await ensureAgentTables();
+  await (await getDb()).execute('DELETE FROM local_ai_quote_drafts WHERE session_id=?',[id]);
 }

@@ -27,6 +27,10 @@ it('fresh SQLite: concurrent locked reads and immediate default login wait for s
     auth.ensureAuthPassword(), auth.verifyPassword('666666'), auth.verifyPassword('wrong'),
   ]);
   expect(results).toEqual([[], undefined, true, false]);
+  expect(db.prepare("SELECT key, value FROM settings WHERE key IN ('local_ai_backend', 'local_ai_base_url') ORDER BY key").all()).toEqual([
+    { key: 'local_ai_backend', value: 'llama.cpp' },
+    { key: 'local_ai_base_url', value: 'http://127.0.0.1:8080' },
+  ]);
   expect(await auth.getUsername()).toBe('admin');
   expect(await auth.changePassword('666666', 'custom-secret')).toMatchObject({ ok: true });
   await core.closeDbConnections();
@@ -37,4 +41,10 @@ it('fresh SQLite: concurrent locked reads and immediate default login wait for s
   await expect(auth.verifyPassword('666666')).rejects.toThrow('disk read failed');
   fail = false;
   expect(await auth.verifyPassword('custom-secret')).toBe(true);
+  await core.closeDbConnections();
+  db.close(); db = new DatabaseSync(':memory:');
+  db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT); INSERT INTO settings VALUES ('local_ai_base_url', 'http://localhost:11434')");
+  await core.getDb();
+  expect(db.prepare("SELECT value FROM settings WHERE key = 'local_ai_backend'").get()?.value).toBe('ollama');
+  expect(db.prepare("SELECT value FROM settings WHERE key = 'local_ai_base_url'").get()?.value).toBe('http://localhost:11434');
 }, 20000);

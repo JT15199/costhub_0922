@@ -12,6 +12,24 @@ const normalizeName = (value: unknown) => String(value || '')
   .trim()
   .replace(/(特别行政区|自治区|自治州|地区|盟|省|市|区|县)$/u, '');
 
+const provinceName=(value:unknown)=>{
+  const name=normalizeName(value);
+  return Object.keys(CHINA_PROVINCE_CENTERS).find(key=>key===name || key.replace(/(壮族|回族|维吾尔)$/u,'')===name) || name;
+};
+
+export const supplierProvinceOptions=Object.keys(CHINA_PROVINCE_CENTERS).map(value=>({value}));
+export function supplierCityOptions(province?:unknown) {
+  const name=provinceName(province);
+  return [...new Set(CHINA_CITY_LOCATIONS.filter(row=>!name || normalizeName(row.province)===name).map(row=>row.city))].sort((a,b)=>a.localeCompare(b,'zh-CN')).map(value=>({value}));
+}
+export function supplierCityMatchesProvince(province:unknown,city:unknown) {
+  const region=provinceName(province),name=normalizeName(city);
+  if(!region || !name || !Object.hasOwn(CHINA_PROVINCE_CENTERS,region))return true;
+  // 自由填写的海外／自定义地点不猜归属；已知中国城市严格匹配所选省份。
+  if(!CHINA_CITY_LOCATIONS.some(row=>normalizeName(row.city)===name))return true;
+  return CHINA_CITY_LOCATIONS.some(row=>normalizeName(row.province)===region && normalizeName(row.city)===name);
+}
+
 const CITY_CENTERS = new Map<string, [number, number]>();
 for (const record of CHINA_CITY_LOCATIONS) {
   const province = normalizeName(record.province);
@@ -54,7 +72,7 @@ export function supplierLocationFromProfile(profile: any): SupplierLocation | nu
 
   const rawText = `${profile?.province || ''} ${profile?.city || ''} ${profile?.address || ''} ${profile?.remark || ''}`;
   const compact = rawText.replace(/\s+/g, '');
-  let province = normalizeName(profile?.province) || findProvince(compact);
+  let province = provinceName(profile?.province) || findProvince(compact);
   let city = normalizeName(profile?.city) || findCity(compact, province);
 
   if (province && city) {

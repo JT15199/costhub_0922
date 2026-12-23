@@ -1,10 +1,13 @@
 // 云端发送前的纯函数审计：保持独立，避免安全闸门加载完整行情服务。
+export const LOCAL_BUSINESS_FIELD_VALUE_RE = /(?:\b(?:project_code|supplier_name|bom_cost|market_price|part_model)\b|项目代号|项目编号|料号|物料编码|客户名称|内部成本|我司成本|我方成本|目标成本|采购合同|订单号)\s*(?:[:：=]\s*|\s+)\S+|供应商(?:名称)?\s*[:：=]\s*\S+/iu;
+
 export const SENSITIVE_PATTERNS: { re: RegExp; desc: string }[] = [
   { re: /[¥￥]\s*\d+(?:\.\d+)?/, desc: '金额（¥/￥）' },
   { re: /\b\d+(?:\.\d+)?\s*(?:元|块钱)\b/, desc: '金额（元）' },
   { re: /\b\d+(?:\.\d+)?\s*(?:-|~|至|到)\s*\d+(?:\.\d+)?(?!(?:\s*(?:月|年|周|天|日|小时)))/, desc: '价格区间' },
   { re: /(?:成本|单价|采购价|报价|价格)\s*[:：]?\s*\d/, desc: '成本类数字' },
-  { re: /(?:供应商|份额|占比|项目代号|项目名)\s*[:：]?\s*\S/, desc: '供应商/项目信息' },
+  { re: LOCAL_BUSINESS_FIELD_VALUE_RE, desc: '本地业务字段值' },
+  { re: /(?:份额|占比)\s*[:：=]\s*\S/, desc: '供应商/项目信息' },
   { re: /[\u4e00-\u9fa5]{2,6}(?:科技|电子|半导体|光电|精密|股份|集团|实业|能源|光学|有限(?:公司)?|公司)/, desc: '公司/厂家名称' },
 ];
 
@@ -88,7 +91,7 @@ export function validateCloudQueryArgs(args: any): { ok: boolean; reason?: strin
   return { ok: true, clean: { material, category, question } };
 }
 
-/** 模型原生联网搜索：允许公开型号/规格数字，但继续拦截金额、供应商、项目、BOM 等本地业务信息。 */
+/** 模型原生联网搜索：允许公开型号/规格数字，但仍拦截具体金额和已标注的本地字段值。 */
 export function validateNativeSearchArgs(args: any): { ok: boolean; reason?: string; clean?: { material: string; category: string; question: string } } {
   if (!args || typeof args !== 'object') return { ok: false, reason: '工具参数格式错误' };
   const material = String(args.material || args.material_name || '').trim().slice(0, 100);
@@ -99,9 +102,6 @@ export function validateNativeSearchArgs(args: any): { ok: boolean; reason?: str
   const audit = auditSensitive('物料名称：' + material + '\n品类：' + category + '\n查询问题：' + question);
   if (!audit.safe) {
     return { ok: false, reason: '参数含本地业务信息（' + audit.matches.map(m => m.pattern + ':' + m.sample).join('、') + '）——模型原生搜索也不能外发金额、供应商、项目、BOM 等信息' };
-  }
-  if (/项目代号|项目名|BOM|料号|客户|内部成本|目标成本|采购|合同|订单|供应商/i.test(material + category + question)) {
-    return { ok: false, reason: '参数含项目/供应商/BOM/采购等本地业务字段，不能外发' };
   }
   return { ok: true, clean: { material, category, question } };
 }
@@ -114,7 +114,7 @@ export function validatePublicModelQueryArgs(args: any): { ok: boolean; reason?:
   const question = String(args.question || '').trim().slice(0, 200);
   if (!material || !question || category !== '公开型号') return { ok: false, reason: '公开型号查询必须使用“公开型号”品类' };
   const audit = auditSensitive('公开型号：' + material + '\n查询问题：' + question);
-  if (!audit.safe || /项目|供应商|公司|成本|采购|报价|金额|内部|BOM|客户/i.test(material + question)) {
+  if (!audit.safe || /我方成本|我司成本|内部成本|保密|未公开|不得外传/i.test(material + question)) {
     return { ok: false, reason: '公开型号查询只允许公开型号与公开规格问题' };
   }
   return { ok: true, clean: { material, category, question } };

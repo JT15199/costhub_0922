@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ConfigProvider, theme as antdTheme } from 'antd';
 import { themes } from './themes';
@@ -11,6 +11,7 @@ interface ThemeContextType {
   setTheme: (themeName: string) => void;
   availableThemes: typeof themes;
   lowFx: boolean;
+  motionEnabled: boolean;
   setLowFx: (v: boolean) => void;
   backgroundImage: string;
   setBackgroundImage: (dataUrl: string | null) => void;
@@ -46,6 +47,18 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
   });
   // 低特效模式（兼容低配/远程桌面/老 WebView2 环境）：关毛玻璃 + 关动画，根治"界面发灰卡住/弹窗打不开"
   const [lowFx, setLowFxState] = useState<boolean>(() => localStorage.getItem('app-lowfx') === '1');
+  // Ant 首次切到 motion=false 会插入 Provider 并重挂所有子页面；首帧先固定这层结构。
+  const [motionReady, setMotionReady] = useState(false);
+  useLayoutEffect(() => setMotionReady(true), []);
+  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (!media) return;
+    const update = () => setReducedMotion(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
   const [backgroundImage, setBackgroundImageState] = useState<string>(() => localStorage.getItem('costhub_custom_background') || '');
   const [glassOpacity, setGlassOpacityState] = useState<number>(() => {
     const saved = Number(localStorage.getItem('costhub_glass_opacity'));
@@ -107,7 +120,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
 
     // 保存到localStorage
     localStorage.setItem('app-theme', currentTheme);
-  }, [currentTheme, theme, backgroundImage, glassOpacity]);
+  }, [currentTheme, theme, backgroundImage, glassOpacity, lowFx]);
 
   const setTheme = (themeName: string) => {
     if (themes[themeName]) {
@@ -132,6 +145,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
   };
 
   // Ant Design 主题配置（适配minimalist设计）
+  const motionEnabled = motionReady && !lowFx && !reducedMotion;
   const antdThemeConfig = {
     token: {
       colorPrimary: theme.colors.primary,
@@ -171,9 +185,19 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
       lineHeight: 1.6,
       lineHeightHeading1: 1.2,
       lineHeightHeading2: 1.3,
+      motion: motionEnabled,
+      motionDurationFast: motionEnabled ? '0.1s' : '0s',
+      motionDurationMid: motionEnabled ? '0.18s' : '0s',
+      motionDurationSlow: motionEnabled ? '0.24s' : '0s',
+      motionEaseOutCirc: 'cubic-bezier(0.23, 1, 0.32, 1)',
+      motionEaseInOutCirc: 'cubic-bezier(0.77, 0, 0.175, 1)',
     },
     algorithm: currentTheme === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
     components: {
+      Modal: {
+        contentBg: currentTheme === 'liquidLight' ? '#F7FAFE' : theme.colors.elevated,
+        headerBg: 'transparent',
+      },
       Button: {
         primaryShadow: 'none',
         dangerShadow: 'none',
@@ -191,7 +215,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
   };
 
   return (
-    <ThemeContext.Provider value={{ currentTheme, theme, setTheme, availableThemes: themes, lowFx, setLowFx, backgroundImage, setBackgroundImage, glassOpacity, setGlassOpacity }}>
+    <ThemeContext.Provider value={{ currentTheme, theme, setTheme, availableThemes: themes, lowFx, motionEnabled, setLowFx, backgroundImage, setBackgroundImage, glassOpacity, setGlassOpacity }}>
       <ConfigProvider theme={antdThemeConfig}>
         {children}
       </ConfigProvider>

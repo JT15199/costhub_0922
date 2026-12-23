@@ -17,6 +17,7 @@ import {
   type ToolPrivacyLevel,
 } from '../ai/contracts';
 import { AI_TOOL_MANIFESTS } from '../ai/toolRegistry';
+import { listTools } from '../aiTools';
 import type { AgentRequest, RuntimeEvent, RuntimeEventType } from '../ai/runtime/contract';
 
 // ---------------------------------------------------------------------------
@@ -37,7 +38,7 @@ const tool = (id: string, privacyLevel?: ToolPrivacyLevel, cloudEligible?: boole
   manifest: privacyLevel === undefined && cloudEligible === undefined ? {} : { privacyLevel, cloudEligible },
 });
 
-function makeRequest(overrides: { tools?: ToolStub[]; gatewayRoute?: 'local' | 'cloud'; userMessage?: string } = {}): AgentRequest {
+function makeRequest(overrides: { tools?: ToolStub[]; gatewayRoute?: 'local' | 'cloud'; userMessage?: string; privacySourceTypes?: string[]; localPrivacyClassifier?: unknown } = {}): AgentRequest {
   return {
     sessionId: 1,
     runId: 'run-priv',
@@ -48,6 +49,8 @@ function makeRequest(overrides: { tools?: ToolStub[]; gatewayRoute?: 'local' | '
       systemPrompt: 'sys',
       tools: (overrides.tools ?? []) as never,
       gatewayRoute: overrides.gatewayRoute,
+      privacySourceTypes: overrides.privacySourceTypes,
+      localPrivacyClassifier: overrides.localPrivacyClassifier,
       executeTool: async () => ({ ok: true, text: 'ok' }),
     },
   };
@@ -109,13 +112,13 @@ describe('Task 1 — AiToolManifest 隐私字段的推导规则', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Task 2：42 个既有工具仍然兼容 + 云/写工具已声明
+// Task 2：当前工具全部保持兼容 + 云/写工具已声明
 // ---------------------------------------------------------------------------
 
 describe('Task 2 — 既有 manifest 兼容性与声明补全', () => {
-  it('42 个工具全部仍有 manifest，且新增字段不破坏既有结构', () => {
+  it('所有当前工具均有 manifest，且新增字段不破坏既有结构', () => {
     const manifests = Object.values(AI_TOOL_MANIFESTS);
-    expect(manifests.length).toBe(42);
+    expect(manifests.map(({ id }) => id).sort()).toEqual(listTools().map(({ id }) => id).sort());
     for (const manifest of manifests) {
       expect(typeof manifest.id).toBe('string');
       expect(['read', 'calculate', 'write', 'cloud']).toContain(manifest.kind);
@@ -234,6 +237,25 @@ describe('验收点 2 — 未声明 privacyLevel 默认禁止 cloud', () => {
 // ---------------------------------------------------------------------------
 
 describe('验收点 3 — RuntimeEvent 顺序', () => {
+  it('实际 Pi 路由与 Runtime route 事件一致（允许的云端候选也会透传）', async () => {
+    const request = makeRequest({
+      tools: [tool('insight_material_trend', 'public')],
+      gatewayRoute: 'cloud',
+      userMessage: '查询物料公开市场趋势',
+      privacySourceTypes: ['public_market_data'],
+      localPrivacyClassifier: () => ({ classification: 'public', reasonCode: 'test_verified_public' }),
+    });
+    const { events } = await collectAgentTurn(request);
+    const route = events.find(event => event.type === 'route');
+    expect(route).toMatchObject({ type: 'route', route: 'cloud' });
+    expect(runPiAgentMock.mock.calls.at(-1)?.[0]).toMatchObject({ gatewayRoute: 'cloud' });
+  });
+
+  it('预检降级到本地时，实际 Pi 路由也必须被强制降级', async () => {
+    await collectAgentTurn(makeRequest({ tools: [tool('query_project_bom', 'sensitive')], gatewayRoute: 'cloud' }));
+    expect(runPiAgentMock.mock.calls.at(-1)?.[0]).toMatchObject({ gatewayRoute: 'local' });
+  });
+
   it('阶段骨架顺序为 budget → privacy → route → final', async () => {
     const { events, result } = await collectAgentTurn(makeRequest({ tools: [tool('calc', 'public')] }));
     expect(skeleton(events)).toEqual(['budget', 'privacy', 'route', 'final']);

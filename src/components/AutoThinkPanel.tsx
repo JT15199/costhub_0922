@@ -1,3 +1,4 @@
+import { EmojiIcon } from '../iconMap';
 // AI 自主分析面板（v2.3.19，2026-08-17 用户核心需求：后台自发自主分析，过程实时呈现，DSH 式）
 // · 实时区：进行中的一轮（💭 思考流 / 🔧 工具卡 / 🔐 云端申请 / 📌 结论），事件驱动流式更新
 // · 时间线：ai_think_logs 历史记录（可展开看完整思考过程与依据）
@@ -96,7 +97,7 @@ export default function AutoThinkPanel({ mode = 'summary', onNavigate: _onNaviga
       <div style={{ marginBottom: 10 }}>
         {live && (
           <div style={{ fontSize: 12, color: live.status === 'error' ? '#DC2626' : '#7C3AED', padding: '2px 0 6px' }}>
-            {live.status === 'running' ? <span><Spin size="small" /> 🧠 AI 正在自主分析…</span>
+            {live.status === 'running' ? <span><Spin size="small" /> <EmojiIcon e="🧠" /> AI 正在自主分析…</span>
               : live.skipped ? '⏭ ' + live.skipped
               : live.status === 'error' ? '本轮分析失败：' + live.error
               : cleanProtocolText(live.answer) ? '✓ ' + cleanProtocolText(live.answer).slice(0, 90) + (cleanProtocolText(live.answer).length > 90 ? '…' : '')
@@ -139,7 +140,7 @@ export default function AutoThinkPanel({ mode = 'summary', onNavigate: _onNaviga
       {/* 实时区：进行中的一轮（summary 只显示状态行，full 显示完整过程） */}
       {live && !full && (
         <div style={{ fontSize: 12, color: live.status === 'error' ? '#DC2626' : '#7C3AED', padding: '6px 2px', marginBottom: 8 }}>
-          {live.status === 'running' ? <span><Spin size="small" /> 🧠 AI 正在自主分析…（见驾驶舱「自主分析」查看过程）</span>
+          {live.status === 'running' ? <span><Spin size="small" /> <EmojiIcon e="🧠" /> AI 正在自主分析…（见驾驶舱「自主分析」查看过程）</span>
             : live.skipped ? '⏭ ' + live.skipped
             : live.status === 'error' ? '本轮分析失败：' + live.error
             : '✓ 本轮分析完成' + (live.answer ? '：' + cleanProtocolText(live.answer).slice(0, 120) + (cleanProtocolText(live.answer).length > 120 ? '…' : '') : '')}
@@ -148,7 +149,7 @@ export default function AutoThinkPanel({ mode = 'summary', onNavigate: _onNaviga
       {live && full && (
         <div style={{ border: '1px solid #DDD6FE', borderRadius: 10, padding: '10px 14px', marginBottom: 10, background: 'linear-gradient(180deg, #F5F3FF, #FFFFFF)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-            <b style={{ fontSize: 12.5 }}>🧠 本轮自主分析</b>
+            <b style={{ fontSize: 12.5 }}><EmojiIcon e="🧠" /> 本轮自主分析</b>
             {live.status === 'running' && <Tag color="processing" style={{ margin: 0 }}><Spin size="small" /> 思考中</Tag>}
             {live.status === 'done' && <Tag color="green" style={{ margin: 0 }}>完成</Tag>}
             {live.status === 'error' && <Tag color="red" style={{ margin: 0 }}>失败</Tag>}
@@ -161,24 +162,24 @@ export default function AutoThinkPanel({ mode = 'summary', onNavigate: _onNaviga
           )}
           {live.tools.length > 0 && (
             <div style={{ fontSize: 10.5, color: '#6B7280', marginBottom: 2 }}>
-              🔧 已调用 <b>{live.tools.length}</b> 次工具 · 单线程深挖中（每轮最多 2 个调用，一次追一个线索）
+              <EmojiIcon e="🔧" /> 已调用 <b>{live.tools.length}</b> 次工具 · 单线程深挖中（每轮最多 2 个调用，一次追一个线索）
             </div>
           )}
           {live.tools.map((t, i) => (
             <div key={i} style={{ fontSize: 11.5, padding: '3px 0', color: t.ok ? '#374151' : '#DC2626' }}>
-              🔧 {t.ok ? '✓' : '✗'} <b>{t.name}</b> <span style={{ color: '#94A3B8' }}>{JSON.stringify(t.args || {})}</span>
+              <EmojiIcon e="🔧" /> {t.ok ? '✓' : '✗'} <b>{t.name}</b> <span style={{ color: '#94A3B8' }}>{JSON.stringify(t.args || {})}</span>
             </div>
           ))}
           {live.clouds.map((c, i) => (
             <div key={'c' + i} style={{ fontSize: 11.5, padding: '3px 0', color: c.ok ? '#16A34A' : (c.result === '等待审批…' ? '#D46B08' : '#DC2626') }}>
-              🔐 云端申请「{c.material}」：{c.result === '等待审批…' ? <span>等待审批（底部横幅确认）</span> : c.ok ? '已批准' + (c.result ? ' · ' + c.result.slice(0, 80) : '') : '未批准' + (c.result && c.result !== '等待审批…' ? ' · ' + c.result.slice(0, 60) : '')}
+              <EmojiIcon e="🔐" /> 云端申请「{c.material}」：{c.result === '等待审批…' ? <span>等待审批（底部横幅确认）</span> : c.ok ? '已批准' + (c.result ? ' · ' + c.result.slice(0, 80) : '') : '未批准' + (c.result && c.result !== '等待审批…' ? ' · ' + c.result.slice(0, 60) : '')}
             </div>
           ))}
           {live.skipped && <div style={{ fontSize: 12, color: '#94A3B8' }}>⏭ {live.skipped}（数据无变化时不重复思考，有变化立即重新分析）</div>}
           {live.error && <div style={{ fontSize: 12, color: '#DC2626' }}>失败：{live.error}</div>}
           {(live.answer || live.status === 'done') && (
             <div style={{ fontSize: 12.5, lineHeight: 1.7, whiteSpace: 'pre-wrap', marginTop: 6, borderTop: '1px dashed #E9D5FF', paddingTop: 6 }}>
-              <b style={{ fontSize: 11, color: '#7C3AED' }}>📌 结论</b>
+              <b style={{ fontSize: 11, color: '#7C3AED' }}><EmojiIcon e="📌" /> 结论</b>
               <div>{cleanProtocolText(live.answer) || (live.status === 'done' ? '（本轮未输出结论）' : '')}</div>
             </div>
           )}
@@ -219,16 +220,16 @@ export default function AutoThinkPanel({ mode = 'summary', onNavigate: _onNaviga
               {(() => {
                 try {
                   const arr = JSON.parse(l.tools_json || '[]');
-                  return arr.length > 0 ? <div style={{ marginBottom: 6 }}><b>🔧 调用工具</b><br />{arr.map((t: any) => `${t.ok ? '✓' : '✗'} ${t.name} ${JSON.stringify(t.args || {})}${t.text ? ' → ' + t.text.slice(0, 120) : ''}`).join('\n')}</div> : null;
+                  return arr.length > 0 ? <div style={{ marginBottom: 6 }}><b><EmojiIcon e="🔧" /> 调用工具</b><br />{arr.map((t: any) => `${t.ok ? '✓' : '✗'} ${t.name} ${JSON.stringify(t.args || {})}${t.text ? ' → ' + t.text.slice(0, 120) : ''}`).join('\n')}</div> : null;
                 } catch { return null; }
               })()}
               {(() => {
                 try {
                   const arr = JSON.parse(l.clouds_json || '[]');
-                  return arr.length > 0 ? <div style={{ marginBottom: 6 }}><b>🔐 云端</b><br />{arr.map((c: any) => `${c.ok ? '已批准' : '未批准'} ${c.material}${c.result ? ' → ' + c.result.slice(0, 120) : ''}`).join('\n')}</div> : null;
+                  return arr.length > 0 ? <div style={{ marginBottom: 6 }}><b><EmojiIcon e="🔐" /> 云端</b><br />{arr.map((c: any) => `${c.ok ? '已批准' : '未批准'} ${c.material}${c.result ? ' → ' + c.result.slice(0, 120) : ''}`).join('\n')}</div> : null;
                 } catch { return null; }
               })()}
-              {l.conclusion && <div style={{ whiteSpace: 'pre-wrap' }}><b>📌 结论</b><br />{l.conclusion}</div>}
+              {l.conclusion && <div style={{ whiteSpace: 'pre-wrap' }}><b><EmojiIcon e="📌" /> 结论</b><br />{l.conclusion}</div>}
             </div>
           </details>
         ))

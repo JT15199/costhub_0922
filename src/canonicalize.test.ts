@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest';
-import { parseCanonicalResult, buildCanonicalPrompt, buildCanonicalUndo } from './canonicalize';
+import { describe, it, expect, vi } from 'vitest';
+const runtime=vi.hoisted(()=>({execute:vi.fn(),stream:vi.fn(),boms:[] as any[]}));
+vi.mock('./db',()=>({getDb:async()=>({execute:runtime.execute}),getProjectBOMs:async()=>runtime.boms,getSetting:async(key:string)=>key==='local_ai_model'?'fixture':'http://127.0.0.1:8080'}));
+vi.mock('./aiStatus',()=>({detectOllama:async()=>({connected:true})}));
+vi.mock('./ollama',()=>({startOllamaStream:runtime.stream}));
+import { parseCanonicalResult, buildCanonicalPrompt, buildCanonicalUndo, canonicalizeProject, canonicalizePartBatch } from './canonicalize';
 
 describe('parseCanonicalResult', () => {
   it('解析标准 JSON 数组', () => {
@@ -26,6 +30,26 @@ describe('parseCanonicalResult', () => {
     expect(p).toContain('笼统');
     expect(p).toContain('绝不编造');
   });
+});
+
+it('counts only successful writes and preserves distinct parts with the same name/model',async()=>{
+  runtime.boms=[1,2,2,3].map(part_id=>({part_id,part_name:'支架',part_model:''}));
+  runtime.execute.mockImplementation(async(sql:string,values:any[])=>{if(sql.startsWith('UPDATE') && values.at(-1)===3)throw new Error('write refused');return {rowsAffected:1};});
+  runtime.stream.mockImplementation(async(_b,_m,_messages,onToken,_thinking,onDone)=>{onToken('[{"original":"支架","standard":"结构件 支架","category":"结构件","specs":[]}]');onDone();return ()=>{};});
+  expect(await canonicalizeProject(1)).toMatchObject({total:3,done:2,kept:0,failed:1});
+  expect(runtime.execute.mock.calls.filter(([sql])=>sql.startsWith('UPDATE')).map(([,values])=>values.at(-1))).toEqual([1,2,3]);
+  runtime.stream.mockImplementation(async()=>{throw new Error('setup failure');});
+  expect(await canonicalizePartBatch([{id:4,name:'支架'}])).toEqual({done:0,kept:0,failed:1});
+});
+
+it('cancellation during generation stops writes and later batches',async()=>{
+  runtime.execute.mockClear();runtime.stream.mockClear();
+  runtime.boms=Array.from({length:21},(_,i)=>({part_id:i+1,part_name:'支架',part_model:''}));
+  const controller=new AbortController();
+  runtime.stream.mockImplementation(async(_b,_m,_messages,_token,_thinking,_done,onError,options)=>{options.signal.addEventListener('abort',()=>onError('cancelled'),{once:true});controller.abort();return ()=>{};});
+  await expect(canonicalizeProject(1,undefined,controller.signal)).rejects.toMatchObject({name:'AbortError'});
+  expect(runtime.stream).toHaveBeenCalledTimes(1);
+  expect(runtime.execute.mock.calls.some(([sql])=>sql.startsWith('UPDATE'))).toBe(false);
 });
 
 describe('buildCanonicalUndo', () => {

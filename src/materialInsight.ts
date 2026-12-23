@@ -103,12 +103,6 @@ export interface InsightHistoryPoint {
   split: boolean;
 }
 
-export interface SimulatedTrendPoint extends InsightHistoryPoint {
-  value: number;
-  low: number;
-  high: number;
-}
-
 export function safeHttpUrl(value: unknown): string {
   try {
     const url = new URL(String(value || '').trim());
@@ -116,10 +110,6 @@ export function safeHttpUrl(value: unknown): string {
   } catch {
     return '';
   }
-}
-
-export function shouldUseSimulatedTrend(data: DirectTrendChartData): boolean {
-  return data.kind === 'insufficient' || data.kind === 'single';
 }
 
 export type DirectTrendChartData =
@@ -210,6 +200,7 @@ export function parseMaterialInsightResult(input: unknown, context: { mode?: Exp
     ...(Array.isArray(value.dataGaps) ? value.dataGaps : []),
     ...(Array.isArray(value.data_gaps) ? value.data_gaps : []),
     ...(Array.isArray(info.missing_dimensions) ? info.missing_dimensions : []),
+    info.sufficient === false ? info.reason : '',
     !headline ? '缺少一句话结论' : '',
     !asOf ? '缺少数据时点' : '',
     evidenceIds.length === 0 ? '缺少可追溯证据ID' : '',
@@ -351,19 +342,6 @@ export function buildInsightHistoryChartData(snapshots: any[]): InsightHistoryPo
       sourceCount: finiteNumber(snapshot.source_count ?? snapshot.sourceCount) || 0,
       split: direction === '分化',
     };
-  });
-}
-
-/** Deterministic visual aid only; it is never a market-price estimate. */
-export function buildSimulatedTrendChartData(snapshots: any[]): SimulatedTrendPoint[] {
-  let value = 100;
-  return buildInsightHistoryChartData(snapshots).map((point, index) => {
-    const step = point.direction === '上涨' ? (point.confidence === '高' ? 4 : point.confidence === '中' ? 2.5 : 1.5)
-      : point.direction === '下降' ? -(point.confidence === '高' ? 4 : point.confidence === '中' ? 2.5 : 1.5)
-        : point.direction === '分化' ? (index % 2 ? -1 : 1) : point.direction === '震荡' ? (index % 2 ? -0.6 : 0.6) : 0;
-    value += step;
-    const band = point.confidence === '高' ? 2 : point.confidence === '中' ? 4 : 6;
-    return { ...point, value: Number(value.toFixed(2)), low: Number((value - band).toFixed(2)), high: Number((value + band).toFixed(2)) };
   });
 }
 

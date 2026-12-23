@@ -1,15 +1,23 @@
-import { useEffect, useState } from 'react';
-import { Button, Space, Modal, Form, Input, InputNumber, Select, Tag, message, Popconfirm, Tabs, Row, Col, Collapse, Checkbox, Tooltip, Upload } from 'antd';
+import { formatMoney } from '../formatMoney';
+import { message, validateForm } from '../uiFeedback';
+import {usePageActivity} from '../pageActivity';
+import { useEffect, useRef, useState } from 'react';
+import { Button, Space, Modal, Form, Input, InputNumber, Select, Tag, Popconfirm, Tabs, Row, Col, Checkbox, Tooltip } from 'antd';
 import type { TableRowSelection } from 'antd/es/table/interface';
 import { PlusOutlined, EditOutlined, DeleteOutlined, CheckOutlined, CloseOutlined, DownloadOutlined, UploadOutlined, ShopOutlined, InboxOutlined, ToolOutlined, FileTextOutlined } from '@ant-design/icons';
+import { requestCompetitorReview } from '../competitorImportReview';
 import * as XLSX from 'xlsx';
-import { getCompetitors, saveCompetitor, deleteCompetitor, getCompetitorBOMs, addCompetitorBOMItem, updateCompetitorBOMItem, deleteCompetitorBOMItem, getCompetitorParts, saveCompetitorPart, deleteCompetitorPart, getProjects, getModules, getModuleItems, getMainCategories } from '../db';
+import { getCompetitors, saveCompetitor, deleteCompetitor, getCompetitorBOMs, addCompetitorBOMItem, updateCompetitorBOMItem, deleteCompetitorBOMItem, getCompetitorParts, saveCompetitorPart, deleteCompetitorPart, getMainCategories } from '../db';
 import { TIERS, MAIN_CATEGORIES, SUB_CATEGORIES, getCategoryColor } from '../constants';
 import DataTable from '../components/DataTable';
+import { costEvidence } from '../competitorEvidence';
 import { downloadCompetitorBomTemplate } from '../excelTemplates';
 import { bomExtendedCostStrict, sumBomCostStrict } from '../ai/contracts';
+import SavedCompetitorSheetAnalysis from '../components/CompetitorSheetAnalysis';
+import CompetitorProductComparison from '../components/CompetitorProductComparison';
 
 export default function Competitors() {
+  const pageActive=usePageActivity();
   const [comps, setComps] = useState<any[]>([]);
   // 竞品品类筛选
   const [compCategoryFilter, setCompCategoryFilter] = useState('');
@@ -19,6 +27,7 @@ export default function Competitors() {
   const [form] = Form.useForm();
   const watchCompCategory = Form.useWatch('category', form);
   const [selectedCid, setSelectedCid] = useState<number | null>(null);
+  const [analysisTab,setAnalysisTab]=useState('excel');
   const [boms, setBoms] = useState<any[]>([]);
   const [cparts, setCparts] = useState<any[]>([]);
   const [bomModal, setBomModal] = useState(false);
@@ -29,27 +38,23 @@ export default function Competitors() {
   const [bomSel, setBomSel] = useState<React.Key[]>([]);
   const [cpartSel, setCpartSel] = useState<React.Key[]>([]);
   // Inline edit: each row stores its own edit state in a map
-  const [editMap, setEditMap] = useState<Record<number, { name: string; model: string; qty: number; cost: number; mod: string }>>({});
-  // Framework
-  const [frameworkOpen, setFrameworkOpen] = useState(false);
-  const [refProjectId, setRefProjectId] = useState<number | null>(null);
-  const [refModules, setRefModules] = useState<any[]>([]);
-  const [refModItems, setRefModItems] = useState<Record<number, any[]>>({});
-  const [compEntries, setCompEntries] = useState<Record<string, { qty: number; cost: number; enabled: boolean }>>({});
-  const [refProjectList, setRefProjectList] = useState<any[]>([]);
+  const [editMap, setEditMap] = useState<Record<number, { name: string; model: string; qty: number | null; cost: number | null; mod: string }>>({});
+  const editMapRef=useRef(editMap);
+  useEffect(()=>{editMapRef.current=editMap;},[editMap]);
+  const selectedRef=useRef<number|null>(null),loadSerial=useRef(0);
   const [mainCats, setMainCats] = useState(MAIN_CATEGORIES);
   useEffect(() => {
     (async () => {
-      setComps(await getCompetitors());
       try { setMainCats(await getMainCategories()); } catch { /* 沿用内置分类 */ }
     })();
   }, []);
-  // AI 数据工程联动：切回页面自动刷新（BOM/报价/原声等写库后可见）
   useEffect(() => {
-    const h = async (e: Event) => { const d = (e as CustomEvent).detail; if (d?.page === 'competitors') { setComps(await getCompetitors()); } };
-    window.addEventListener('app-page-active', h);
-    return () => window.removeEventListener('app-page-active', h);
-  }, []);
+    if(!pageActive)return;
+    let active=true;
+    const refresh=async(e?:Event)=>{if(e?.type==='app-page-active' && (e as CustomEvent).detail?.page!=='competitors')return;try{const cs=await getCompetitors(compCategoryFilter);if(!active)return;setComps(cs);if(selectedRef.current && !Object.keys(editMapRef.current).length)await loadBOM(selectedRef.current);}catch(error){if(active)message.error(String(error));}};
+    void refresh();window.addEventListener('app-page-active',refresh);window.addEventListener('costhub-competitor-updated',refresh);
+    return()=>{active=false;window.removeEventListener('app-page-active',refresh);window.removeEventListener('costhub-competitor-updated',refresh);};
+  },[compCategoryFilter,pageActive]);
   // 加载品类列表 + 按品类筛选竞品
   useEffect(() => {
     import('../db').then(async (m) => {
@@ -57,10 +62,24 @@ export default function Competitors() {
       setProductCategories(await m.getProductCategories());
     });
   }, []);
-  useEffect(() => { (async () => { setComps(await getCompetitors(compCategoryFilter)); })(); }, [compCategoryFilter]);
-  const loadBOM = async (cid: number) => { setBoms(await getCompetitorBOMs(cid)); setBomSel([]); setEditMap({}); };
+  async function loadBOM(cid: number) { const seq=++loadSerial.current; const rows=await getCompetitorBOMs(cid);if(seq!==loadSerial.current || selectedRef.current!==cid)return;setBoms(rows);setBomSel([]);setEditMap({}); }
   const loadCParts = async () => { setCparts(await getCompetitorParts()); setCpartSel([]); };
-  const selectComp = (cid: number) => { setSelectedCid(cid); loadBOM(cid); loadCParts(); };
+  const selectComp = (cid: number) => { selectedRef.current=cid;setBoms([]);setSelectedCid(cid); loadBOM(cid); loadCParts(); };
+  useEffect(() => {
+    if (!pageActive) return;
+    const open = (event?:Event) => {
+      const id = Number((event as CustomEvent | undefined)?.detail?.id ?? sessionStorage.getItem('costhub-competitor-pending'));
+      if (!Number.isSafeInteger(id) || id <= 0) return;
+      sessionStorage.removeItem('costhub-competitor-pending');
+      if (id === selectedRef.current) return;
+      if (Object.keys(editMapRef.current).length) { message.warning('请先保存当前竞品器件编辑，再打开其他竞品。'); return; }
+      setCompCategoryFilter('');
+      selectComp(id);
+    };
+    open();
+    window.addEventListener('costhub-open-competitor',open);
+    return () => window.removeEventListener('costhub-open-competitor',open);
+  },[pageActive]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const batchDeleteBOM = async () => { for (const id of bomSel) await deleteCompetitorBOMItem(Number(id)); message.success(`已删除 ${bomSel.length} 项`); loadBOM(selectedCid!); };
   const batchDeleteCParts = async () => { for (const id of cpartSel) await deleteCompetitorPart(Number(id)); message.success(`已删除 ${cpartSel.length} 项`); loadCParts(); };
@@ -77,30 +96,8 @@ export default function Competitors() {
   };
   const saveEdit = async (id: number) => {
     const e = editMap[id]; if (!e) return;
-    await updateCompetitorBOMItem(id, e.name, e.model, e.cost, e.qty, e.mod);
-    cancelEdit(id); loadBOM(selectedCid!); message.success('已保存');
-  };
-
-  // Framework
-  const openFramework = async () => { setFrameworkOpen(true); setRefProjectId(null); setRefModules([]); setRefModItems({}); setCompEntries({}); };
-  const loadRefProject = async (pid: number) => {
-    setRefProjectId(pid); const mods = await getModules(pid); setRefModules(mods);
-    const im: Record<number, any[]> = {}; const ent: Record<string, any> = {};
-    for (const m of mods) { const items = await getModuleItems(m.id); im[m.id] = items; for (const item of items) ent[`${m.id}_${item.id}`] = { qty: item.quantity || 1, cost: item.cost || 0, enabled: true }; }
-    setRefModItems(im); setCompEntries(ent);
-  };
-  const doFrameworkImport = async () => {
-    if (!selectedCid || !refProjectId) return; let imported = 0;
-    for (const mod of refModules) {
-      for (const item of (refModItems[mod.id] || [])) {
-        const key = `${mod.id}_${item.id}`; const entry = compEntries[key];
-        if (!entry?.enabled || entry.qty <= 0) continue;
-        await addCompetitorBOMItem(selectedCid, item.part_name, item.part_model, entry.cost, entry.qty,
-          mod.name, item.part_name, item.part_model, item.cost || 0, item.quantity || 1);
-        imported++;
-      }
-    }
-    message.success(`导入 ${imported} 件`); setFrameworkOpen(false); loadBOM(selectedCid!);
+    try{await updateCompetitorBOMItem(id, e.name, e.model, e.cost, e.qty, e.mod);
+    cancelEdit(id); loadBOM(selectedCid!); message.success('已保存');}catch(error){message.error(String((error as Error).message || error));}
   };
 
   const bomCostState = sumBomCostStrict(boms.map(b => ({ ...b, part_cost: b.estimated_cost, price_state: b.price_state, quantity_state: b.quantity_state })));
@@ -128,13 +125,13 @@ export default function Competitors() {
     { title: 'BOM成本(¥)', dataIndex: 'bom_cost', width: 110, align: 'right' as const, render: (v: number) => v?.toLocaleString() },
     { title: '平台费率', dataIndex: 'platform_fee_rate', width: 80, render: (v: number) => `${v}%` },
     { title: '操作', width: 120, render: (_: any, r: any) => (
-      <Space size="small"><Button type="link" size="small" icon={<EditOutlined />} onClick={() => { setEditing(r); form.setFieldsValue(r); setModalOpen(true); }} /><Popconfirm title="删除？" onConfirm={async () => { await deleteCompetitor(r.id); if (selectedCid === r.id) { setSelectedCid(null); setBoms([]); } setComps(await getCompetitors()); }}><Button type="link" size="small" danger icon={<DeleteOutlined />} /></Popconfirm></Space>
+      <Space size="small"><Button type="link" size="small" icon={<EditOutlined />} onClick={() => { setEditing(r); form.setFieldsValue({ ...r, ...(() => { try { const e=JSON.parse(r.market_evidence_json || '{}');return { market_date:e.date || '',market_source:e.source || '' }; } catch { return {}; } })() }); setModalOpen(true); }} /><Popconfirm title="删除？" onConfirm={async () => { await deleteCompetitor(r.id); if (selectedCid === r.id) { selectedRef.current=null;setSelectedCid(null); setBoms([]); } setComps(await getCompetitors()); }}><Button type="link" size="small" danger icon={<DeleteOutlined />} /></Popconfirm></Space>
     )},
   ];
   const cpartCols = [
     { title: '大类', dataIndex: 'main_category', width: 80, render: (v: string) => <Tag color={getCategoryColor(v)}>{v}</Tag> },
     { title: '子类', dataIndex: 'sub_category', width: 100, ellipsis: true }, { title: '名称', dataIndex: 'name' }, { title: '型号', dataIndex: 'model', width: 140, ellipsis: true },
-    { title: '成本', dataIndex: 'cost', width: 100, align: 'right' as const, render: (v: number) => v?.toFixed(2) },
+    { title: '成本', dataIndex: 'cost', width: 100, align: 'right' as const, render: (v: number) => formatMoney(v) },
     { title: '操作', width: 90, render: (_: any, r: any) => (
       <Space size="small"><Button type="link" size="small" onClick={() => { setCpartEdit(r); cpartForm.setFieldsValue(r); setCpartModal(true); }}>编辑</Button><Popconfirm title="删除？" onConfirm={async () => { await deleteCompetitorPart(r.id); loadCParts(); }}><Button type="link" size="small" danger>删除</Button></Popconfirm></Space>
     )},
@@ -157,18 +154,25 @@ export default function Competitors() {
       </div>
 
       {selectedCid && (
+        <>
+        <Tabs className="competitor-analysis-tabs" activeKey={analysisTab} onChange={setAnalysisTab} items={[
+          {key:'excel',label:'Excel 对照分析',children:<SavedCompetitorSheetAnalysis key={selectedCid} competitorId={selectedCid}/>},
+          {key:'product',label:'产品对比 · 成本长城',children:<CompetitorProductComparison competitor={comps.find(row=>row.id===selectedCid)} isActive={pageActive && analysisTab==='product'}/>},
+        ]}/>
+        <details className="competitor-bom-details"><summary>器件明细与手动维护</summary>
         <div className="content-card" style={{ marginTop: 16 }}>
-          <div style={{ marginBottom: 12, fontWeight: 600 }}>竞品BOM总计: <span style={{ color: '#CF0A2C', fontSize: 16 }}>{bomTotal == null ? '待补证据' : `¥${bomTotal.toFixed(2)}`}</span> / {boms.length} 件 {bomCostState.missing.length > 0 && <Tag color="orange">{bomCostState.missing.length} 行未确认</Tag>}</div>
+          <div style={{ marginBottom: 12, fontWeight: 600 }}>竞品BOM总计: <span style={{ color: '#CF0A2C', fontSize: 16 }}>{bomTotal == null ? '待补证据' : `¥${formatMoney(bomTotal)}`}</span> / {boms.length} 件 {bomCostState.missing.length > 0 && <Tag color="orange">{bomCostState.missing.length} 行未确认</Tag>}</div>
           <Tabs items={[{
             key: 'bom', label: <span><InboxOutlined /> 竞品BOM ({boms.length})</span>, children: (
               <div>
                 <Space style={{ marginBottom: 12 }} wrap>
-                  <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => { bomForm.resetFields(); bomForm.setFieldsValue({ quantity: 1, estimated_cost: 0 }); setBomModal(true); }}>手动添加</Button>
-                  <Button size="small" icon={<FileTextOutlined />} onClick={openFramework} style={{ borderColor: '#CF0A2C', color: '#CF0A2C' }}>从框架导入</Button>
-                  <Upload beforeUpload={file => { const r = new FileReader(); r.onload = e => { const wb = XLSX.read(e.target?.result, { type: 'binary' }); const data = XLSX.utils.sheet_to_json<any>(wb.Sheets[wb.SheetNames[0]]); (async () => { let n = 0; for (const d of data) { const name = d['器件名称'] || d['名称'] || d['name'] || d['part_name']; if (!name) continue; await addCompetitorBOMItem(selectedCid!, String(name).trim(), String(d['型号'] || d['model'] || d['part_model'] || '').trim(), parseFloat(d['单价'] || d['cost'] || d['estimated_cost'] || '0') || 0, parseInt(d['数量'] || d['quantity'] || '1') || 1, String(d['模块'] || d['module_name'] || '').trim(), String(d['我方名称'] || d['our_part_name'] || '').trim(), String(d['我方型号'] || d['our_part_model'] || '').trim(), parseFloat(d['我方成本'] || d['our_cost'] || '0') || 0, parseInt(d['我方数量'] || d['our_quantity'] || '0') || 0); n++; } message.success(`导入 ${n} 条`); loadBOM(selectedCid!); })(); }; r.readAsBinaryString(file); return false; }} showUploadList={false} accept=".xlsx,.xls">
-                    <Button size="small" icon={<UploadOutlined />}>导入</Button>
-                  </Upload><Button size="small" icon={<DownloadOutlined />} onClick={downloadCompetitorBomTemplate}>模板</Button>
-                  <Button size="small" icon={<DownloadOutlined />} onClick={() => { const data = boms.map(b => ({ 模块: b.module_name, 器件名称: b.part_name, 型号: b.part_model, 我方名称: b.our_part_name, 我方型号: b.our_part_model, 我方成本: b.our_cost, 我方数量: b.our_quantity, 竞品数量: b.quantity, 竞品单价: b.price_state === 'confirmed' ? b.estimated_cost : '待补证据', 竞品小计: bomExtendedCostStrict({ ...b, part_cost: b.estimated_cost }) ?? '待补证据' })); const ws = XLSX.utils.json_to_sheet(data); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '竞品BOM'); XLSX.writeFile(wb, '竞品BOM_export.xlsx'); message.success('已导出'); }}>导出</Button>
+                  <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => { bomForm.resetFields(); bomForm.setFieldsValue({ quantity: 1, estimated_cost: null }); setBomModal(true); }}>手动添加</Button>
+                  <Button size="small" icon={<UploadOutlined />} onClick={()=>requestCompetitorReview({competitorId:selectedCid!})}>导入竞品 Excel（审核）</Button>
+                  <Button size="small" onClick={downloadCompetitorBomTemplate}>下载模板</Button>
+                  <Button size="small" icon={<FileTextOutlined />} onClick={()=>requestCompetitorReview({competitorId:selectedCid!,resume:true})}>草稿 / 研发补充</Button>
+                  <Button size="small" onClick={()=>requestCompetitorReview({competitorId:selectedCid!,tab:'compare'})}>模块成本对照</Button>
+                  <Button size="small" onClick={()=>requestCompetitorReview({competitorId:selectedCid!,tab:'history'})}>原稿与历史</Button>
+                  <Button size="small" icon={<DownloadOutlined />} onClick={() => { const data = boms.map(b => ({ 模块: b.module_name, 器件名称: b.part_name, 型号: b.part_model, 规格:b.part_specs || '', ...(() => {const e=costEvidence(b.cost_evidence_json);return {资料类型:e?.kind || 'unknown',成本下界:e?.min ?? '',成本上界:e?.max ?? '',依据日期:e?.date || '',资料来源:e?.source || '',估算假设:e?.assumption || ''};})(), 我方名称: b.our_part_name, 我方型号: b.our_part_model, 我方成本: b.our_cost, 我方数量: b.our_quantity, 竞品数量: b.quantity, 竞品单价: b.price_state === 'confirmed' ? b.estimated_cost : '待补证据', 竞品小计: bomExtendedCostStrict({ ...b, part_cost: b.estimated_cost }) ?? '待补证据' })); const ws = XLSX.utils.json_to_sheet(data); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, '竞品BOM'); XLSX.writeFile(wb, '竞品BOM_export.xlsx'); message.success('已导出'); }}>导出</Button>
                   {bomSel.length > 0 && <Popconfirm title={`批量删除 ${bomSel.length} 项？`} onConfirm={batchDeleteBOM}><Button size="small" danger icon={<DeleteOutlined />}>删除选中 ({bomSel.length})</Button></Popconfirm>}
                 </Space>
 
@@ -179,7 +183,7 @@ export default function Competitors() {
                   return (
                     <div key={modName} style={{ marginBottom: 14, border: '1px solid #E8ECF1', borderRadius: 10, overflow: 'hidden' }}>
                       <div style={{ background: '#F8FAFC', padding: '8px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #E8ECF1' }}>
-                        <Space><b style={{ fontSize: 13 }}>{modName}</b><Tag>{items.length} 件</Tag><Tag color="red">{modTotal == null ? '待补证据' : `¥${modTotal.toFixed(2)}`}</Tag></Space>
+                        <Space><b style={{ fontSize: 13 }}>{modName}</b><Tag>{items.length} 件</Tag><Tag color="red">{modTotal == null ? '待补证据' : `¥${formatMoney(modTotal)}`}</Tag></Space>
                       </div>
                       <div style={{ padding: 6 }}>
                         <div style={{ display: 'grid', gridTemplateColumns: '30px 120px 50px 60px 1fr 60px 70px 70px', gap: 4, padding: '4px 6px', fontWeight: 600, fontSize: 10, color: '#999', borderBottom: '1px solid #F0F0F0' }}>
@@ -197,7 +201,7 @@ export default function Competitors() {
                                 ) : <span style={{ color: '#CCC', fontSize: 10 }}>—</span>}
                               </div>
                               <div style={{ textAlign: 'center', fontSize: 10, color: '#2563EB' }}>{item.our_quantity || '—'}</div>
-                              <div style={{ textAlign: 'right', fontSize: 9, color: '#2563EB', fontFamily: 'monospace' }}>{item.our_cost ? `¥${Number(item.our_cost).toFixed(2)}` : '—'}</div>
+                              <div style={{ textAlign: 'right', fontSize: 9, color: '#2563EB', fontFamily: 'monospace' }}>{item.our_cost ? `¥${formatMoney(Number(item.our_cost))}` : '—'}</div>
 
                               {/* Competitor cells: inline editable when editMap has this id */}
                               {isEditing ? (
@@ -212,14 +216,14 @@ export default function Competitors() {
                                 </div>
                               )}
                               {isEditing ? (
-                                <InputNumber size="small" value={ed.qty} min={1} onChange={v => updateEdit(item.id, 'qty', v || 1)} style={{ width: '100%' }} />
+                                <InputNumber size="small" value={ed.qty} min={0} onChange={v => updateEdit(item.id, 'qty', v)} style={{ width: '100%' }} />
                               ) : (
                                 <div style={{ textAlign: 'center', fontWeight: 600, fontSize: 11 }}>{item.quantity}</div>
                               )}
                               {isEditing ? (
-                                <InputNumber size="small" value={ed.cost} min={0} precision={4} onChange={v => updateEdit(item.id, 'cost', v || 0)} style={{ width: '100%' }} prefix="¥" />
+                                <InputNumber size="small" value={ed.cost} min={0} precision={4} onChange={v => updateEdit(item.id, 'cost', v)} style={{ width: '100%' }} prefix="¥" />
                               ) : (
-                                <div style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: '#CF0A2C', fontSize: 10 }}>{item.price_state === 'confirmed' ? `¥${Number(item.estimated_cost).toFixed(2)}` : '待补证据'}</div>
+                                <div style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 600, color: '#CF0A2C', fontSize: 10 }}>{item.price_state === 'confirmed' ? `¥${formatMoney(Number(item.estimated_cost))}` : '待补证据'}</div>
                               )}
                               <div style={{ textAlign: 'center' }}>
                                 {isEditing ? (
@@ -254,52 +258,12 @@ export default function Competitors() {
             ),
           }]} />
         </div>
+        </details>
+        </>
       )}
 
-      {/* Framework modal */}
-      <Modal title="从参考项目框架导入" open={frameworkOpen} onOk={doFrameworkImport} onCancel={() => setFrameworkOpen(false)} width={960} okText="确认导入" destroyOnClose>
-        <div style={{ marginBottom: 14 }}><Space><span style={{ fontWeight: 600 }}>我方参考项目：</span>
-          <Select style={{ width: 380 }} placeholder="选择一个项目作为框架模板" value={refProjectId} onChange={v => loadRefProject(v)}
-            onDropdownVisibleChange={async (open) => { if (open) setRefProjectList(await getProjects()); }}
-            options={refProjectList.map((p: any) => ({ label: `[${p.code}] ${p.name} (${p.project_type || '在研'}) — ${p.tier}`, value: p.id }))} />
-        </Space></div>
-        {refProjectId && refModules.length > 0 && (
-          <>
-            <div style={{ marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: 13, color: '#666' }}>按模块展开填写竞品数据。取消勾选跳过该项。</span>
-            </div>
-            <Collapse accordion style={{ maxHeight: '50vh', overflowY: 'auto' }}>
-              {refModules.map(mod => {
-                const items = refModItems[mod.id] || [];
-                return (
-                  <Collapse.Panel key={mod.id} header={<b>{mod.name}</b>}>
-                    <div style={{ display: 'grid', gridTemplateColumns: '30px 1fr 60px 70px 60px 70px', gap: 6, padding: 4, fontWeight: 600, fontSize: 11, color: '#999' }}>
-                      <div></div><div>器件 / 型号</div><div style={{ textAlign: 'center' }}>我方量</div><div style={{ textAlign: 'right' }}>我方单价</div><div style={{ textAlign: 'center' }}>竞品量</div><div style={{ textAlign: 'center' }}>竞品单价</div>
-                    </div>
-                    {items.map((item: any) => {
-                      const key = `${mod.id}_${item.id}`; const entry = compEntries[key];
-                      if (!entry) return null;
-                      return (
-                        <div key={key} style={{ display: 'grid', gridTemplateColumns: '30px 1fr 60px 70px 60px 70px', gap: 6, padding: '4px 0', alignItems: 'center', opacity: entry.enabled ? 1 : 0.4 }}>
-                          <Checkbox checked={entry.enabled} onChange={e => setCompEntries(p => ({ ...p, [key]: { ...p[key], enabled: e.target.checked } }))} />
-                          <div><div style={{ fontSize: 12 }}>{item.part_name}</div><div style={{ fontSize: 10, color: '#999' }}>{item.part_model}</div></div>
-                          <div style={{ textAlign: 'center', fontSize: 12 }}>{item.quantity}</div>
-                          <div style={{ textAlign: 'right', fontSize: 11, color: '#2563EB' }}>¥{Number(item.cost).toFixed(2)}</div>
-                          <div><InputNumber size="small" min={0} value={entry.qty} onChange={v => setCompEntries(p => ({ ...p, [key]: { ...p[key], qty: v || 0 } }))} style={{ width: '100%' }} /></div>
-                          <div><InputNumber size="small" min={0} precision={4} value={entry.cost} onChange={v => setCompEntries(p => ({ ...p, [key]: { ...p[key], cost: v || 0 } }))} prefix="¥" style={{ width: '100%' }} /></div>
-                        </div>
-                      );
-                    })}
-                  </Collapse.Panel>
-                );
-              })}
-            </Collapse>
-          </>
-        )}
-      </Modal>
-
-      <Modal title={editing?.id ? '编辑竞品' : '新增竞品'} open={modalOpen} onOk={async () => { const v = await form.validateFields(); const clean = v.category === '显示器' ? { ...v, specs: '' } : { ...v, screen_size: '', resolution: '', refresh_rate: '', panel_type: '' }; await saveCompetitor({ ...editing, ...clean }); setModalOpen(false); setEditing(null); form.resetFields(); setComps(await getCompetitors(compCategoryFilter)); message.success('已保存'); }} onCancel={() => { setModalOpen(false); setEditing(null); }} width={500}>
-        <Form form={form} layout="vertical" initialValues={{ tier: '主流级', market_price: 0, bom_cost: 0, platform_fee_rate: 0 }}>
+      <Modal title={editing?.id ? '编辑竞品' : '新增竞品'} open={modalOpen} onOk={async () => { const v = await validateForm(form); if (!v) return; const clean = v.category === '显示器' ? { ...v, specs: '' } : { ...v, screen_size: '', resolution: '', refresh_rate: '', panel_type: '' }; await saveCompetitor({ ...editing, ...clean }); setModalOpen(false); setEditing(null); form.resetFields(); setComps(await getCompetitors(compCategoryFilter)); message.success('已保存'); }} onCancel={() => { setModalOpen(false); setEditing(null); }} width={500}>
+        <Form form={form} layout="vertical" initialValues={{ tier: '主流级', market_price: null, bom_cost: null, platform_fee_rate: 0 }}>
           <Row gutter={16}><Col span={12}><Form.Item label="品牌 *" name="brand" rules={[{ required: true }]}><Input /></Form.Item></Col><Col span={12}><Form.Item label="型号 *" name="model" rules={[{ required: true }]}><Input /></Form.Item></Col></Row>
           <Row gutter={16}><Col span={8}><Form.Item label="档位" name="tier"><Select options={TIERS.map(t => ({ label: t, value: t }))} /></Form.Item></Col><Col span={8}><Form.Item label="品类" name="category"><Select options={productCategories.map((c: any) => ({ label: c.name, value: c.name }))} /></Form.Item></Col><Col span={8}><Form.Item label="市场价(¥)" name="market_price"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item></Col></Row>
           {watchCompCategory === '显示器' ? (
@@ -315,18 +279,18 @@ export default function Competitors() {
             </Form.Item>
           )}
           <Row gutter={16}><Col span={8}><Form.Item label="平台费率(%)" name="platform_fee_rate"><InputNumber min={0} max={100} style={{ width: '100%' }} /></Form.Item></Col><Col span={16}><Form.Item label="BOM成本(¥)" name="bom_cost"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item></Col></Row>
-          <Form.Item label="备注" name="remark"><Input /></Form.Item>
+          <Form.Item label="市场售价资料日期（未知可留空）" name="market_date"><Input type="date" /></Form.Item><Form.Item label="市场售价来源（不作为制造成本依据）" name="market_source"><Input placeholder="商品页面网址 / 价格截图 / 渠道资料" /></Form.Item><Form.Item label="备注" name="remark"><Input /></Form.Item>
         </Form>
       </Modal>
 
-      <Modal title="手动添加" open={bomModal} onOk={async () => { const v = await bomForm.validateFields(); await addCompetitorBOMItem(selectedCid!, v.part_name, v.part_model || '', v.estimated_cost || 0, v.quantity || 1, v.module_name || ''); setBomModal(false); bomForm.resetFields(); loadBOM(selectedCid!); message.success('已添加'); }} onCancel={() => setBomModal(false)} width={450}>
-        <Form form={bomForm} layout="vertical" initialValues={{ quantity: 1, estimated_cost: 0 }}>
+      <Modal title="手动添加" open={bomModal} onOk={async () => { const v = await validateForm(bomForm); if (!v) return; await addCompetitorBOMItem(selectedCid!, v.part_name, v.part_model || '', v.estimated_cost ?? null, v.quantity ?? null, v.module_name || ''); setBomModal(false); bomForm.resetFields(); loadBOM(selectedCid!); message.success('已添加'); }} onCancel={() => setBomModal(false)} width={450}>
+        <Form form={bomForm} layout="vertical" initialValues={{ quantity: 1, estimated_cost: null }}>
           <Row gutter={16}><Col span={12}><Form.Item label="器件名称" name="part_name" rules={[{ required: true }]}><Input /></Form.Item></Col><Col span={12}><Form.Item label="型号" name="part_model"><Input /></Form.Item></Col></Row>
-          <Row gutter={16}><Col span={8}><Form.Item label="模块" name="module_name"><Input placeholder="如: LCM模块" /></Form.Item></Col><Col span={8}><Form.Item label="数量" name="quantity"><InputNumber min={1} style={{ width: '100%' }} /></Form.Item></Col><Col span={8}><Form.Item label="单价(¥)" name="estimated_cost"><InputNumber min={0} precision={4} style={{ width: '100%' }} prefix="¥" /></Form.Item></Col></Row>
+          <Row gutter={16}><Col span={8}><Form.Item label="模块" name="module_name"><Input placeholder="如: LCM模块" /></Form.Item></Col><Col span={8}><Form.Item label="数量" name="quantity"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item></Col><Col span={8}><Form.Item label="单价(¥)" name="estimated_cost"><InputNumber min={0} precision={4} style={{ width: '100%' }} prefix="¥" /></Form.Item></Col></Row>
         </Form>
       </Modal>
 
-      <Modal title={cpartEdit?.id ? '编辑竞品器件' : '新增竞品器件'} open={cpartModal} onOk={async () => { const v = await cpartForm.validateFields(); await saveCompetitorPart({ ...cpartEdit, ...v, main_category: v.main_category || '硬件类' }); setCpartModal(false); setCpartEdit(null); cpartForm.resetFields(); loadCParts(); message.success('已保存'); }} onCancel={() => { setCpartModal(false); setCpartEdit(null); }} width={550} destroyOnClose>
+      <Modal title={cpartEdit?.id ? '编辑竞品器件' : '新增竞品器件'} open={cpartModal} onOk={async () => { const v = await validateForm(cpartForm); if (!v) return; await saveCompetitorPart({ ...cpartEdit, ...v, main_category: v.main_category || '硬件类' }); setCpartModal(false); setCpartEdit(null); cpartForm.resetFields(); loadCParts(); message.success('已保存'); }} onCancel={() => { setCpartModal(false); setCpartEdit(null); }} width={550} destroyOnClose>
         <Form form={cpartForm} layout="vertical" initialValues={{ main_category: '硬件类', cost: 0 }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 12px' }}><Form.Item label="大类" name="main_category"><Select options={mainCats.map(c => ({ label: c, value: c }))} onChange={(v) => cpartForm.setFieldValue('sub_category', (SUB_CATEGORIES[v] || [])[0] || '')} /></Form.Item><Form.Item label="子类" name="sub_category"><Select options={(SUB_CATEGORIES[cpartForm.getFieldValue('main_category')] || []).map(c => ({ label: c, value: c }))} showSearch /></Form.Item></div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 12px' }}><Form.Item label="名称" name="name" rules={[{ required: true }]}><Input /></Form.Item><Form.Item label="型号" name="model" rules={[{ required: true }]}><Input /></Form.Item></div>

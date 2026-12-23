@@ -1,65 +1,134 @@
+import { formatMoney } from '../formatMoney';
+import {PageActivity,usePageActivity} from '../pageActivity';
+import {observeResize} from '../observeResize';
+import {getProjectOverviews,watchProjectOverviews} from '../projectOverviewData';
+import SkuComparisonTable from '../components/SkuComparisonTable';
+import { message, Alert, validateForm, reportFormError } from '../uiFeedback';
 import { SupplierNameInput } from '../components/SupplierResourcePool';
 import { consumeInsightTab } from '../insightNavigation';
-import { useEffect, useState, useMemo, useRef } from 'react';
+import { lazy, Suspense, useEffect, useState, useMemo, useRef, useCallback } from 'react';
 import { EmojiIcon } from '../iconMap';
-import { Table, Button, Input, Select, Space, Modal, Form, InputNumber, Segmented, Tag, message, notification, Popconfirm, Tabs, Row, Col, Tooltip, Card, Statistic, Upload, Alert, DatePicker, Checkbox, AutoComplete, Radio, Badge, Drawer, Dropdown, Empty } from 'antd';
-import { PlusOutlined, PlusCircleOutlined, EditOutlined, DeleteOutlined, CopyOutlined, UploadOutlined, DownloadOutlined, FileTextOutlined, InboxOutlined, DollarOutlined, TagOutlined, LineChartOutlined, BarChartOutlined, ToolOutlined, CheckCircleOutlined, CloseCircleOutlined, ThunderboltOutlined, AimOutlined, BuildOutlined, HistoryOutlined, EyeOutlined, CheckOutlined, CloseOutlined, RobotOutlined, BulbOutlined, MinusCircleOutlined, FullscreenOutlined, FullscreenExitOutlined } from '@ant-design/icons';
+import { Table, Button, Input, Select, Space, Modal, Form, InputNumber, Segmented, Tag, notification, Popconfirm, Tabs, Row, Col, Tooltip, Card, Statistic, Upload, DatePicker, Checkbox, AutoComplete, Radio, Badge, Drawer, Dropdown, Empty } from 'antd';
+import { PlusOutlined, PlusCircleOutlined, EditOutlined, DeleteOutlined, CopyOutlined, FileTextOutlined, InboxOutlined, DollarOutlined, TagOutlined, LineChartOutlined, BarChartOutlined, ToolOutlined, CheckCircleOutlined, CloseCircleOutlined, ThunderboltOutlined, AimOutlined, BuildOutlined, HistoryOutlined, EyeOutlined, RobotOutlined, BulbOutlined, FullscreenOutlined, FullscreenExitOutlined } from '@ant-design/icons';
 import * as XLSX from 'xlsx';
-import ReactECharts from 'echarts-for-react/esm/core';
+import ReactECharts from '../components/InteractiveChart';
 import echarts from '../echartsSetup';
-import { getProjects, saveProject, copyProject, setProjectReference, getProjectBOMs, getDeletedBOMItems, restoreBOMItem, addBOMItem, updateBOMItem, deleteBOMItem, getParts, getPriceHistory, getCostReviews, saveCostReview, deleteCostReview, getMeasures, saveMeasure, deleteMeasure, savePart, getModules, getModuleItems, saveModule, getTargets, saveTarget, updateBOMRefProject, getProjectCostSnapshots, recordProjectCostSnapshot, deleteProjectCostSnapshot, getSnapshotBOMDetail, getProjectSuppliers, saveProjectSupplier, deleteProjectSupplier, getProjectSupplierPriceHistory, saveProjectSupplierPriceHistory, getSkus, saveSku, saveSkuDiff, deleteSku, deleteSkuDiff, getAllSkuDiffs, getPartAliases, savePartAlias, getCompareCache, saveCompareCache, upsertInsight, normalizePartName, getInsights, markInsightRead, markInsightUnread, appendHandledInsight, removeHandledInsight, deletePartAliasExact, cleanupInsightStatus, getProjectBOMCustomColumns, saveProjectBOMCustomColumn, deleteProjectBOMCustomColumn, updateBOMCustomData, getDataChangeHistory, saveNegotiationItems } from '../db';
-import { TIERS, PROJECT_STATUSES, PROJECT_TYPES, SCREEN_SIZES, RESOLUTIONS, REFRESH_RATES, PANEL_TYPES, MAIN_CATEGORIES, SUB_CATEGORIES, MEASURE_STATUSES, getCategoryColor } from '../constants';
+import { getProjects, saveProject, copyProject, setProjectReference, getProjectBOMs, getDeletedBOMItems, restoreBOMItem, addBOMItem, updateBOMItem, deleteBOMItem, getParts, getPriceHistory, getCostReviews, saveCostReview, deleteCostReview, getMeasures, deleteMeasure, savePart, getModules, getModuleItems, saveModule, getTargets, saveTarget, updateBOMRefProject, getProjectCostSnapshots, recordProjectCostSnapshot, deleteProjectCostSnapshot, getSnapshotBOMDetail, getProjectSuppliers, saveProjectSupplier, deleteProjectSupplier, getProjectSupplierPriceHistory, saveProjectSupplierPriceHistory, getSkus, saveSku, deleteSku, getAllSkuDiffs, getPartAliases, savePartAlias, getCompareCache, saveCompareCache, upsertInsight, normalizePartName, getInsights, markInsightRead, markInsightUnread, appendHandledInsight, removeHandledInsight, deletePartAliasExact, cleanupInsightStatus, getProjectBOMCustomColumns, saveProjectBOMCustomColumn, deleteProjectBOMCustomColumn, updateBOMCustomData, getDataChangeHistory } from '../db';
+import { TIERS, PROJECT_STATUSES, PROJECT_TYPES, SCREEN_SIZES, RESOLUTIONS, REFRESH_RATES, PANEL_TYPES, MAIN_CATEGORIES, SUB_CATEGORIES, getCategoryColor } from '../constants';
 import { getMainCategories, getSetting } from '../db';
 import { startOllamaStream, logLocalAICall } from '../ollama';
-import { calcSkuCost as calcSkuCostFn, buildSkuBom as buildSkuBomFn } from '../skuCalc';
-import { computeProjectHealth, type HealthIssue } from '../projectHealth';
+import { calcSkuCost as calcSkuCostFn, effectiveSkuBom } from '../skuCalc';
 import { computeProjectStatuses } from '../projectStatus';
 
 import DataTable, { ColumnSettingsButton } from '../components/DataTable';
+const Reports = lazy(() => import('./Reports'));
 import { chartTooltip, chartAxisStyle, chartTextMuted, barGradient } from '../chartTheme';
 import { runAiIdentifyOnce, buildRuleGroups, moduleFingerprint, partKey, buildInsights, filterStoredInsightGroups } from '../autoCompare';
-import { getAdvisorInsights, updateAdvisorStatus } from '../db/advisor';
 import { getRecommendations, recordRecommendationOutcome } from '../db/ai';
 import type { AiRecommendation } from '../ai/contracts';
 import { bomExtendedCostStrict, bomPriceState, bomQuantityState, sumBomCostStrict } from '../ai/contracts';
-import { getAuditFindings, markAuditRead, dismissAuditFinding } from '../auditStore';
 import TenderWorkspace from '../components/TenderWorkspace';
 import RecommendationCard from '../components/ai/RecommendationCard';
 import CostPlanningWorkspace from '../components/CostPlanningWorkspace';
 import CostPackageButton from '../components/CostPackageButton';
+import MeasureFollowUpModal from '../components/MeasureFollowUpModal';
+import { savingAmounts, savingDetail, SAVING_PHASES } from '../savingConfirmation';
+import { bidPriceBasisLabel, formatQuoteMoney } from '../tenderQuote';
+import { PENDING_MODULE } from '../quoteImportReview';
 import ProjectOverviewPanel from '../components/ProjectOverviewPanel';
-import { downloadProjectBomTemplate, downloadSkuDiffTemplate } from '../excelTemplates';
+import ProjectSkuOverview from '../components/ProjectSkuOverview';
+import PlatformFeeManager from '../components/PlatformFeeManager';
+import { costWithPlatformFee, skuWithPlatformFee, platformMoney } from '../platformFee';
+import QuoteImportReviewButton from '../components/QuoteImportReviewButton';
+import { openQuoteFileWorkspace } from '../quoteFileTask';
+import SkuBomEditor from '../components/SkuBomEditor';
+import SkuProjectMergeButton from '../components/SkuProjectMergeButton';
+import QuoteImportHistoryButton from '../components/QuoteImportHistoryButton';
+import CostWallPanel from '../components/CostWallPanel';
+import { downloadProjectBomTemplate } from '../excelTemplates';
+import { getAllSkus,getProjectBOMVersions,getProjectBOMVersionLines,getTenderAwardBinding } from '../db';
+import { getCategorySpecFields, getProjectSpecProfile, PRODUCT_CATEGORY_SUGGESTIONS } from '../db/architecture';
+import {getSkuBomBasis,getTenderQuoteBatches} from '../db';
+import {classificationBasis,classificationExportRows} from '../bomClassification';
+import {bomQuoteSource} from '../quoteProvenance';
 
-type ProjectWorkspace = 'overview' | 'planning' | 'quote' | 'bom' | 'measures';
-
-const PROJECT_WORKSPACE_VIEWS: Record<ProjectWorkspace, { key: string; label: string }[]> = {
-  overview: [{ key: 'overview', label: '项目总览' }, { key: 'cost-history', label: '成本历史' }, { key: 'reviews', label: '阶段评审' }],
-  planning: [{ key: 'analysis', label: '报价审核' }],
-  quote: [{ key: 'tender', label: '招标工作台' }, { key: 'odm', label: '供应商定点' }],
-  bom: [{ key: 'bom', label: 'BOM清单' }, { key: 'sku', label: 'SKU变体' }],
-  measures: [{ key: 'measures', label: '降本措施' }],
+const PROJECT_WORKSPACES = [
+  { key: 'bom', label: '报价与 BOM' },
+  { key: 'competitor', label: '竞品对标' },
+  { key: 'measures', label: '降本跟进' },
+];
+const PROJECT_TOOL_LABELS: Record<string, string> = {
+  analysis: '报价与成本', tender: '供应商比价', sku: '配置差异',
+  odm: '整机供应商', 'cost-history': '成本历史', reviews: '阶段评审', 'project-records': '项目记录',
 };
 
-const PROJECT_WORKSPACE_LABELS: Record<ProjectWorkspace, string> = {
-  overview: '总览', planning: '报价审核', quote: '报价与定点', bom: 'BOM版本', measures: '措施与复盘',
-};
-
-const PROJECT_WORKSPACE_BY_VIEW = Object.fromEntries(
-  Object.entries(PROJECT_WORKSPACE_VIEWS).flatMap(([workspace, views]) => views.map(view => [view.key, workspace])),
-) as Record<string, ProjectWorkspace>;
+export function resolveProjectView(tab: string) {
+  const view = ({ overview: 'bom', planning: 'analysis', quote: 'tender', 'cost-wall': 'competitor' } as Record<string, string>)[tab] || tab;
+  return PROJECT_WORKSPACES.some(item => item.key === view) || PROJECT_TOOL_LABELS[view] ? view : 'bom';
+}
 
 export default function Projects() {
+  const pageActive=usePageActivity();
+  const contextHeaderRef=useRef<HTMLDivElement>(null);
   const [projects, setProjects] = useState<any[]>([]);
+  const [projectNavSkus,setProjectNavSkus]=useState<any[]>([]);
   const [categoryFilter, setCategoryFilter] = useState('');
   const [categories, setCategories] = useState<any[]>([]);
   // 品类管理
   const [catModalOpen, setCatModalOpen] = useState(false);
+  const [platformFeeOpen, setPlatformFeeOpen] = useState(false);
   const [newCatName, setNewCatName] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [form] = Form.useForm();
   const watchCategory = Form.useWatch('category', form);
+  const productCategory = String(watchCategory ?? editing?.category ?? '未分类').trim() || '未分类';
+  const [specFields, setSpecFields] = useState<any[]>([]);
+  const [specReadyCategory, setSpecReadyCategory] = useState('');
+  const [specError, setSpecError] = useState('');
+  const [projectSaving, setProjectSaving] = useState(false);
+  const openProjectEditor = (project: any = null) => {
+    setEditing(project);
+    form.resetFields();
+    form.setFieldsValue({ project_type: '在研', stage: 'Charter', tier: '主流级', status: '进行中', category: '未分类', specs: '', platform_fee_rate: 0, profit_rate: 0, ...project, _specValues: {}, _initialSkus:project?[]:[{sku_code:'基础版',sku_name:'基础版'}] });
+    setSpecReadyCategory('');
+    setModalOpen(true);
+  };
+  useEffect(() => {
+    if (modalOpen) form.setFieldValue('platform_fee_rate', categories.find(c => c.name === productCategory)?.platform_fee_rate ?? (editing?.category === productCategory ? editing.platform_fee_rate : 0));
+  }, [modalOpen, categories, productCategory, editing, form]);
+  useEffect(() => {
+    if (!modalOpen) return;
+    let active = true;
+    setSpecFields([]); setSpecReadyCategory(''); setSpecError('');
+    const load = editing?.id ? getProjectSpecProfile(editing.id, productCategory) : getCategorySpecFields(productCategory);
+    void load.then(fields => {
+      if (!active) return;
+      if (editing?.id && productCategory === '显示器' && editing.category !== '显示器') {
+        fields.filter(field => ['screen_size', 'resolution', 'refresh_rate', 'panel_type'].includes(field.field_key)).forEach(field => {
+          if (!form.isFieldTouched(field.field_key)) form.setFieldValue(field.field_key, field.value_text || undefined);
+        });
+      }
+      const extraFields = fields.filter(field => productCategory !== '显示器' || !['screen_size', 'resolution', 'refresh_rate', 'panel_type'].includes(field.field_key));
+      extraFields.forEach(field => {
+        const name = ['_specValues', String(field.id)];
+        if (form.getFieldValue(name) === undefined) form.setFieldValue(name, field.value_text ?? '');
+      });
+      setSpecFields(extraFields); setSpecReadyCategory(productCategory);
+    }).catch(error => { if (active) setSpecError(`规格加载失败：${String(error?.message || error).slice(0, 120)}。请重新选择品类后重试。`); });
+    return () => { active = false; };
+  }, [modalOpen, editing?.id, editing?.category, productCategory, form]);
   const [selectedPid, setSelectedPid] = useState<number | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [packageRequest,setPackageRequest]=useState<{id:number;projectId:number;purpose:'review'|'negotiation';evidence?:import('../negotiationPackage').NegotiationEvidence}|null>(null);
+  useEffect(() => setReportOpen(false), [selectedPid]);
+  const [selectedSkuId,setSelectedSkuId]=useState<number | null>(null);
+  const [skuLoadedPid,setSkuLoadedPid]=useState<number | null>(null);
+  const skuLoadRequest=useRef(0);
+  const bomLoadRequest=useRef(0);
+  const [bomRead,setBomRead]=useState({pid:null as number|null,busy:false,error:''});
+  const [skuRead,setSkuRead]=useState({busy:false,error:''});
+  const selectedProjectIdRef = useRef<number | null>(null);
   const [boms, setBoms] = useState<any[]>([]);
   const [reviews, setReviews] = useState<any[]>([]);
   const [costSnapshots, setCostSnapshots] = useState<any[]>([]);
@@ -91,21 +160,20 @@ export default function Projects() {
   const [modList, setModList] = useState<any[]>([]);
   const [previewModItems, setPreviewModItems] = useState<any[]>([]);
   const [activeTab, setActiveTab] = useState('bom');
-  const [workspace, setWorkspace] = useState<ProjectWorkspace>('bom');
   const selectProjectTab = (tab: string) => {
-    setActiveTab(tab);
-    setWorkspace(PROJECT_WORKSPACE_BY_VIEW[tab] || 'bom');
+    if((window as any).__costhub_sku_editor_state?.flushDraft?.()===false)return;
+    const view=resolveProjectView(tab);setActiveTab(view);if(!['sku','bom','competitor','measures','project-records'].includes(view))setSelectedSkuId(null);
   };
-  const selectProjectWorkspace = (next: ProjectWorkspace) => {
-    setWorkspace(next);
-    selectProjectTab(PROJECT_WORKSPACE_VIEWS[next][0].key);
-  };
+  const workspace = activeTab === 'competitor' || activeTab === 'measures' ? activeTab : 'bom';
   // 方案三：领域目标钻取；项目列表由 App 原有左侧栏承载，不再占用页面宽度。
   const [domainFocus, setDomainFocus] = useState<string | null>(null);
   const [negotiationOpen, setNegotiationOpen] = useState(false);
+  const [legacyBaseOpen,setLegacyBaseOpen]=useState(false);
   const [bomSearch, setBomSearch] = useState('');
   const [bomTableMode, setBomTableMode] = useState<'module' | 'flat'>('flat');
-  const [inlineBomCell, setInlineBomCell] = useState<{ id: number; field: string; value: number | string } | null>(null);
+  const inlineBomSaving=useRef(false);
+  const inlineBomCancelled=useRef(false);
+  const [inlineBomCell, setInlineBomCell] = useState<{ id: number; field: string; value: number | string; error?:string; busy?:boolean } | null>(null);
   const [bomCustomColumns, setBomCustomColumns] = useState<any[]>([]);
   const [customColumnModal, setCustomColumnModal] = useState(false);
   const [customColumnTitle, setCustomColumnTitle] = useState('');
@@ -123,15 +191,23 @@ export default function Projects() {
   const [skuDiffsMap, setSkuDiffsMap] = useState<Record<number, any[]>>({});
   const [skuModal, setSkuModal] = useState(false);       // SKU 添加/编辑
   const [skuEdit, setSkuEdit] = useState<any>(null);
-  const [skuDetail, setSkuDetail] = useState<any>(null); // SKU 详情弹窗（合并 BOM + 差异管理）
-  const [diffModal, setDiffModal] = useState(false);     // 差异添加/编辑
-  const [diffSkuId, setDiffSkuId] = useState<number | null>(null);
-  const [diffEdit, setDiffEdit] = useState<any>(null);
+  const selectedSku=skus.find(s=>s.id===selectedSkuId);
+  const comparisonBoms=selectedSku ? effectiveSkuBom(boms,skuDiffsMap[selectedSku.id] || [],selectedSku) : boms;
+  const [awardBinding,setAwardBinding]=useState<any>(null);
+  const [pendingTermsBatch,setPendingTermsBatch]=useState<{projectId:number;batchId:number}|null>(null);
+  useEffect(()=>{let active=true;setAwardBinding(null);if(selectedPid)void getTenderAwardBinding(selectedPid).then(v=>{if(active)setAwardBinding(v);}).catch(()=>{});return()=>{active=false;};},[selectedPid,boms,skus]);
+  const [skuHistory,setSkuHistory]=useState<any[]>([]);
+  const [skuHistoryBusy,setSkuHistoryBusy]=useState(false);
+  const skuHistoryRequest=useRef(0);
+  useEffect(()=>{skuHistoryRequest.current++;setSkuHistory([]);setSkuHistoryBusy(false);},[selectedPid,selectedSkuId]);
+  useEffect(()=>{if(skuLoadedPid===selectedPid && selectedSkuId && !skus.some(s=>s.id===selectedSkuId)){setSelectedSkuId(null);message.warning('该 SKU 已删除或不属于当前父项目');}},[skuLoadedPid,selectedPid,selectedSkuId,skus]);
   const [skuForm] = Form.useForm();
-  const [diffForm] = Form.useForm();
+  const localEditRef=useRef(false);
+  const [projectRefreshPending,setProjectRefreshPending]=useState(false);
 
-  const loadProjects = async () => { try { setProjects(await getProjects('', '', categoryFilter)); } catch (e) { console.error(e); } };
-  useEffect(() => { loadProjects(); }, [categoryFilter]);
+  const projectListSequence=useRef(0);
+  const loadProjects = useCallback(async () => { const seq=++projectListSequence.current;try { const [list,skuList]=await Promise.all([getProjects('', '', categoryFilter),getAllSkus()]);if(seq===projectListSequence.current){setProjects(list);setProjectNavSkus(skuList);} } catch (e) { if(seq===projectListSequence.current)message.error(`项目读取失败，请刷新后核对：${String(e)}`); } },[categoryFilter]);
+  useEffect(() => { if(pageActive)void loadProjects();return()=>{projectListSequence.current++;}; }, [loadProjects,pageActive]);
   // AI 数据工程联动：切回页面自动刷新（BOM/报价/原声等写库后可见）
   useEffect(() => {
     const h = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.page === 'projects') { loadProjects(); } else if (d?.page) { setBomFullscreen(false); } };
@@ -156,26 +232,32 @@ export default function Projects() {
   // ====== 项目状态点（目标超支/报价情报/成本异动 → 列表圆点，点击选中项目） ======
   const [projectStatuses, setProjectStatuses] = useState<Record<number, any>>({});
   useEffect(() => {
-    (async () => {
-      try {
-        const list = await getProjects('', '', '');
-        const [targetsByP, bomsByP, snapsByP, insights] = await Promise.all([
-          Promise.all(list.map((p: any) => getTargets(p.id))),
-          Promise.all(list.map((p: any) => getProjectBOMs(p.id))),
-          Promise.all(list.map((p: any) => getProjectCostSnapshots(p.id))),
-          getInsights(),
-        ]);
-        const tByP: Record<number, any[]> = {}; const bByP: Record<number, any[]> = {}; const sByP: Record<number, any[]> = {};
-        list.forEach((p: any, i: number) => { tByP[p.id] = targetsByP[i]; bByP[p.id] = bomsByP[i]; sByP[p.id] = snapsByP[i]; });
-        setProjectStatuses(computeProjectStatuses(list, tByP, bByP, insights, sByP));
-      } catch (e) { console.warn('状态点计算失败:', e); }
-    })();
-  }, []);
+    if(!pageActive)return;
+    let generation=0,abort:AbortController|undefined;
+    const refresh=async()=>{
+      const seq=++generation;abort?.abort();const current=new AbortController();abort=current;
+      try{
+        const [list,insights]=await Promise.all([getProjects('','',''),getInsights()]);
+        const summaries=await getProjectOverviews(list,current.signal);
+        if(seq!==generation)return;
+        const insightStatuses=computeProjectStatuses(list,{},{},insights,{});
+        setProjectStatuses(Object.fromEntries(summaries.map(row=>{
+          const reasons=[...row.status.reasons,...(insightStatuses[row.projectId]?.reasons || [])];
+          return [row.projectId,{level:row.status.level==='danger'?'danger':reasons.length?'warn':'none',reasons}];
+        })));
+      }catch(error){if(seq===generation){console.warn('状态读取失败:',error);setProjectStatuses(Object.fromEntries(projects.map(p=>[p.id,{level:'info',reasons:['状态读取失败，重新进入项目可重试']}])));}}
+    };
+    void refresh();
+    if(selectedProjectIdRef.current)void refreshSelectedProject();
+    const stop=watchProjectOverviews(ids=>{void refresh();const pid=selectedProjectIdRef.current;if(pid && (!ids || ids.includes(pid)))void refreshSelectedProject();});
+    window.addEventListener('costhub-insights-changed',refresh);
+    return()=>{generation++;abort?.abort();stop();window.removeEventListener('costhub-insights-changed',refresh);};
+  },[pageActive,loadProjects]);
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('costhub-project-nav-data', {
-      detail: { projects, statuses: projectStatuses, selectedPid },
+      detail: { projects, statuses: projectStatuses, selectedPid,skus:projectNavSkus,selectedSkuId },
     }));
-  }, [projects, projectStatuses, selectedPid]);
+  }, [projects, projectStatuses, selectedPid,projectNavSkus,selectedSkuId]);
   // 加载品类列表
   useEffect(() => {
     import('../db').then(async (m) => {
@@ -184,120 +266,49 @@ export default function Projects() {
     });
   }, []);
 
-  const loadBOM = async (pid: number) => setBoms(await getProjectBOMs(pid));
+  const loadBOM = async (pid: number) => {
+    if(selectedProjectIdRef.current!==pid)return;
+    const request=++bomLoadRequest.current;setBomRead({pid:null,busy:true,error:''});
+    try{const rows=await getProjectBOMs(pid);if(selectedProjectIdRef.current===pid && request===bomLoadRequest.current){setBoms(rows);setBomRead({pid,busy:false,error:''});setProjectRefreshPending(false);}}
+    catch(e){if(selectedProjectIdRef.current===pid && request===bomLoadRequest.current)setBomRead({pid:null,busy:false,error:String(e)});throw e;}
+  }
   const openRecycle = async () => {
     if (!selectedPid) return;
     setDeletedBoms(await getDeletedBOMItems(selectedPid));
     setRecycleOpen(true);
   };
   const loadBOMCustomColumns = async (pid: number) => {
-    try { setBomCustomColumns(await getProjectBOMCustomColumns(pid)); } catch { setBomCustomColumns([]); }
+    try { const rows=await getProjectBOMCustomColumns(pid);if(selectedProjectIdRef.current===pid)setBomCustomColumns(rows); } catch { if(selectedProjectIdRef.current===pid)setBomCustomColumns([]); }
   };
   useEffect(() => { if (selectedPid) loadBOMCustomColumns(selectedPid); else setBomCustomColumns([]); }, [selectedPid]);
-  const loadReviews = async (pid: number) => setReviews(await getCostReviews(pid));
-  const loadCostSnapshots = async (pid: number) => setCostSnapshots(await getProjectCostSnapshots(pid));
-  const loadMeasures = async (pid: number) => setMeasures(await getMeasures(pid));
+  const loadReviews = async (pid: number) => { const rows=await getCostReviews(pid);if(selectedProjectIdRef.current===pid)setReviews(rows); }
+  const loadCostSnapshots = async (pid: number) => { const rows=await getProjectCostSnapshots(pid);if(selectedProjectIdRef.current===pid)setCostSnapshots(rows); }
+  const loadMeasures = async (pid: number) => { const rows=await getMeasures(pid);if(selectedProjectIdRef.current===pid)setMeasures(rows); }
   // ====== SKU 变体 ======
   const loadSkus = async (pid: number) => {
-    const list = await getSkus(pid);
-    setSkus(list);
-    setSkuDiffsMap(await getAllSkuDiffs(list.map(s => s.id)));
+    if(selectedProjectIdRef.current!==pid)return;
+    const request=++skuLoadRequest.current;
+    setSkuRead({busy:true,error:''});
+    try{
+      const list = await getSkus(pid);
+      const diffs=await getAllSkuDiffs(list.map(s => s.id));
+      if(selectedProjectIdRef.current!==pid || request!==skuLoadRequest.current)return;
+      setSkus(list);setSkuDiffsMap(diffs);setSkuLoadedPid(pid);setProjectNavSkus(prior=>[...prior.filter(s=>s.project_id!==pid),...list]);setSkuRead({busy:false,error:''});
+    }catch(e){if(selectedProjectIdRef.current===pid && request===skuLoadRequest.current)setSkuRead({busy:false,error:String(e)});throw e;}
   };
   // SKU 成本：基座 BOM 成本 + Σ差异（add 加 / remove 减基座小计 / replace 新旧差额），原始值计算
   // 纯逻辑在 src/skuCalc.ts（可单测）
-  const calcSku = (sku: any): { cost: number; delta: number; issues: string[] } =>
-    calcSkuCostFn(boms, skuDiffsMap[sku.id] || [], bomTotal);
+  const calcSku = (sku: any) => {
+    const diffs=skuDiffsMap[sku.id] || [],result=calcSkuCostFn(boms,diffs,bomTotal,sku);
+    if(result.planned)return result;
+    if(!bomComplete)result.issues.push('基础 BOM 价格或数量证据不完整');
+    if(!boms.length && !diffs.some(d=>d.diff_type==='add'))result.issues.push('尚未录入 BOM');
+    if(diffs.some(d=>d.diff_type!=='remove' && (d.unit_cost==null || !Number.isFinite(Number(d.unit_cost)) || Number(d.unit_cost)<0 || d.diff_type==='add' && d.quantity==null || d.quantity!=null && (!Number.isFinite(Number(d.quantity)) || Number(d.quantity)<0))))result.issues.push('SKU 差异价格或数量证据不完整');
+    if(!Number.isFinite(result.cost) || !Number.isFinite(result.delta))result.issues.push('SKU 金额超出有效范围');
+    return result;
+  };
   // SKU 合并 BOM（基座 + 差异合成，含新增模块）：供详情展示——只展示不落库
   // 纯逻辑在 src/skuCalc.ts（可单测）
-  const buildSkuBom = (sku: any) => buildSkuBomFn(boms, skuDiffsMap[sku.id] || []);
-  // SKU 差异的器件来源选项（remove/replace 从基座 BOM 选）
-  const skuBasePartOptions = boms.map((b: any) => ({ label: `${b.module_name || ''} / ${b.part_name} ${b.part_model}`, value: `${b.part_name}|${b.part_model}|${b.module_name || ''}` }));
-  // 差异匹配基座行信息（选器件后自动带出）
-  const skuPickBase = (val: string) => {
-    const [name, model, mod] = val.split('|');
-    const m = boms.find((b: any) => b.part_name === name && b.part_model === model && b.module_name === (mod || undefined));
-    return m || null;
-  };
-  // ====== SKU 对比表（Excel 式：点格子直接改，数量清0=移除，分组内直接加行） ======
-  const [editingCell, setEditingCell] = useState<{ skuId: number; rowKey: string } | null>(null);
-  const [edQty, setEdQty] = useState<number>(1);
-  const [edCost, setEdCost] = useState<number>(0);
-  const [edModel, setEdModel] = useState<string>(''); // 编辑态型号（输入不同值 = 替换型号，如 8GB→16GB）
-  // 添加中的临时行：module → 名称/型号（未保存）
-  const [addingRows, setAddingRows] = useState<Record<string, { name: string; model: string }>>({});
-  const [addPartModal, setAddPartModal] = useState(false);
-  const [addPartForm] = Form.useForm();
-  const refreshSkus = async () => {
-    const l = await getSkus(selectedPid!); setSkus(l);
-    setSkuDiffsMap(await getAllSkuDiffs(l.map(s => s.id)));
-  };
-  // 行内保存：qty<=0 → 移除（基座行）/ 删除（新增行）；恢复基座值 → 自动还原；model ≠ 基座型号 → 替换型号（8GB→16GB）
-  const applyCell = async (skuId: number, row: any, qty: number, cost: number, model?: string) => {
-    const diffs = skuDiffsMap[skuId] || [];
-    const matchBase = (d: any) => d.part_name === row.name && d.part_model === row.model && (!d.module_name || d.module_name === row.module);
-    const clearBase = async () => { for (const d of diffs.filter((d: any) => d.diff_type !== 'add' && matchBase(d))) await deleteSkuDiff(d.id); };
-    if (row._isAdd) {
-      const ex = diffs.find((d: any) => d.diff_type === 'add' && d.part_name === row.name && d.part_model === row.model && d.module_name === row.module);
-      if (qty <= 0) { if (ex) await deleteSkuDiff(ex.id); }
-      else if (ex) await saveSkuDiff({ ...ex, quantity: qty, unit_cost: cost });
-      else await saveSkuDiff({ sku_id: skuId, diff_type: 'add', module_name: row.module, part_name: row.name, part_model: row.model, quantity: qty, unit_cost: cost });
-    } else if (qty <= 0) {
-      await clearBase();
-      await saveSkuDiff({ sku_id: skuId, diff_type: 'remove', module_name: row.module, part_name: row.name, part_model: row.model });
-    } else if (qty === row.baseQty && cost === row.baseCost && (!model || model === row.model)) {
-      await clearBase(); // 改回基座值 → 还原
-    } else {
-      await clearBase();
-      await saveSkuDiff({ sku_id: skuId, diff_type: 'replace', module_name: row.module, part_name: row.name, part_model: row.model, new_model: model && model !== row.model ? model : '', quantity: qty, unit_cost: cost });
-    }
-    await refreshSkus();
-  };
-  // 从某 SKU 明确移除该器件（基座行 → remove；新增行 → 删除 add 差异）
-  const removeCell = async () => {
-    if (!editingCell) return;
-    const row = skuCompareRows.find(r => r.key === editingCell.rowKey);
-    if (!row) { cancelEdit(); return; }
-    const skuId = editingCell.skuId;
-    const diffs = skuDiffsMap[skuId] || [];
-    if (row._isAdd) {
-      for (const d of diffs.filter((x: any) => x.diff_type === 'add' && x.part_name === row.name && x.part_model === row.model && x.module_name === row.module)) {
-        await deleteSkuDiff(d.id);
-      }
-    } else {
-      for (const d of diffs.filter((x: any) => x.diff_type !== 'add' && x.part_name === row.name && x.part_model === row.model && (!x.module_name || x.module_name === row.module))) {
-        await deleteSkuDiff(d.id);
-      }
-      await saveSkuDiff({ sku_id: skuId, diff_type: 'remove', module_name: row.module, part_name: row.name, part_model: row.model });
-    }
-    await refreshSkus();
-    cancelEdit();
-  };
-  // 开始编辑某单元格（新增行还需先填名称/型号）
-  const startEdit = (sku: any, row: any) => {
-    const skuIdx = skus.findIndex(s => s.id === sku.id);
-    const cell = row.skus[skuIdx];
-    setEditingCell({ skuId: sku.id, rowKey: row.key });
-    setEdQty(cell && cell.qty != null ? cell.qty : (row.baseQty ?? 1));
-    setEdCost(cell && cell.cost != null ? cell.cost : (row.baseCost ?? 0));
-    setEdModel((cell && cell.newModel) || row.model || '');
-  };
-  const cancelEdit = () => setEditingCell(null);
-  const saveEdit = async () => {
-    if (!editingCell) return;
-    const row = skuCompareRows.find(r => r.key === editingCell.rowKey);
-    if (!row) { cancelEdit(); return; }
-    if (row._isAdd && (!row.name || !row.model)) { message.warning('请先填写器件名称和型号'); return; }
-    await applyCell(editingCell.skuId, row, edQty, edCost, edModel.trim());
-    cancelEdit();
-  };
-  // 保存模块内新增器件（点某 SKU 列的 ＋ 后编辑数量/单价）
-  const saveNewAdd = async (s: any, mod: string) => {
-    const a = addingRows[mod];
-    if (!a || !a.name) { message.warning('请先填写器件名称'); return; }
-    await applyCell(s.id, { _isAdd: true, module: mod, name: a.name, model: a.model || '', baseCost: null, baseQty: null }, edQty, edCost);
-    setAddingRows(prev => { const n = { ...prev }; delete n[mod]; return n; });
-    cancelEdit();
-  };
   // ====== 器件报价比对（跨项目同模块，AI 疑似识别 + 人工确认沉淀） ======
   const [cmpModal, setCmpModal] = useState(false);
   const [cmpModule, setCmpModule] = useState('');
@@ -387,13 +398,12 @@ export default function Projects() {
   // ====== 报价情报（后台识别由 App 级驱动：空闲/导入/改价自动扫描，发现问题在此提醒） ======
   const [insightModal, setInsightModal] = useState(false);
   const insightOpenGeneration = useRef(0);
-  // AI 情报中心（2026-08-17 用户要求统一）：报价差异 / 自主建议 / 巡检发现 三个 tab
-  const [aiTab, setAiTab] = useState<'diff' | 'advice' | 'audit'>('diff');
-  const [adviceList, setAdviceList] = useState<any[]>([]);
+  // 报价差异与已保存的分析参考；自主巡查已取消。
+  const [aiTab, setAiTab] = useState<'diff' | 'analysis'>('diff');
   const [recommendationList, setRecommendationList] = useState<AiRecommendation[]>([]);
-  const [adviceShowDone, setAdviceShowDone] = useState(false);
-  const [auditList, setAuditList] = useState<any[]>([]);
+  const [analysisShowAll, setAnalysisShowAll] = useState(true);
   const [insights, setInsights] = useState<any[]>([]);
+  const [focusedInsight,setFocusedInsight]=useState<number>();
   const [insightView, setInsightView] = useState<'pending' | 'all' | 'done'>('pending'); // 待处理/全部/已处理
   const [insightSelected, setInsightSelected] = useState<Set<number>>(new Set()); // 批量选择（模块 id）
   const [insightBusyKey, setInsightBusyKey] = useState<string | null>(null); // 正在处理的 模块id|组index
@@ -420,17 +430,10 @@ export default function Projects() {
     setUnreadMods(new Set(normalized.filter(i => i.status === 'unread').map(i => i.module_name)));
     setRowExcluded(new Set()); // 每次重载清空乐观排除标记（库中数据已是最新）
   };
-  // 变更后触发全局识别（App 监听 costhub-compare-request 立即执行；空闲时也会自动扫描）
-  const scheduleAutoCompare = () => window.dispatchEvent(new CustomEvent('costhub-compare-request'));
+  // 只在实际导入/编辑后识别此项目所在品类，不随页面打开扫描。
+  const scheduleAutoCompare = (projectId=selectedPid) => { if (projectId) window.dispatchEvent(new CustomEvent('costhub-compare-request', {detail:{projectId}})); };
   const loadRecommendations = async () => {
     try { setRecommendationList(await getRecommendations()); } catch { setRecommendationList([]); }
-  };
-  const refreshAiCenter = async () => {
-    return Promise.all([
-      (async () => { try { const rows = await getAdvisorInsights(); setAdviceList(rows); return rows; } catch { setAdviceList([]); return []; } })(),
-      loadRecommendations(),
-      (async () => { try { const rows = await getAuditFindings(); setAuditList(rows); return rows; } catch { setAuditList([]); return []; } })(),
-    ]);
   };
   const recommendationEvidenceProject = (recommendation: AiRecommendation) => recommendation.evidence.find(item => item.deepLink?.page === 'projects')?.deepLink?.params.projectId;
   const openRecommendation = (recommendation: AiRecommendation) => {
@@ -445,29 +448,6 @@ export default function Projects() {
     try { localStorage.setItem('costhub-ai-prompt-pending', JSON.stringify({ prompt: `请把这条建议转成待办：${recommendation.title}。${recommendation.conclusion}` })); } catch { }
     window.dispatchEvent(new Event('costhub-open-ai-prompt'));
   };
-  const convertAdvisorToMeasure = async (advisor: any) => {
-    const projectId = advisor.ref_type === 'project' ? Number(advisor.ref_id) : Number(selectedPid || 0);
-    if (!projectId) { message.warning('该建议暂时没有可关联的项目'); return; }
-    try {
-      await saveMeasure({ project_id: projectId, main_category: '自主巡检', measure: advisor.title, status: '待执行', remark: advisor.detail || '由自主巡检转入，待补充责任人与截止时间' });
-      await updateAdvisorStatus(advisor.id, 'done');
-      await refreshAiCenter();
-      if (projectId === selectedPid) await loadMeasures(projectId);
-      message.success('已转为降本措施并标记建议为已处理');
-    } catch (error: any) { message.error(`转措施失败：${String(error?.message || error).slice(0, 120)}`); }
-  };
-  const convertAdvisorToNegotiation = async (advisor: any) => {
-    if (!selectedPid) { message.warning('请先选择项目，再把物料建议转为谈价项'); return; }
-    const rows = advisor.ref_type === 'part' ? boms.filter(row => Number(row.part_id) === Number(advisor.ref_id)) : [];
-    if (!rows.length) { message.warning('当前项目 BOM 中没有找到该物料，暂不生成谈价项'); return; }
-    try {
-      await saveNegotiationItems(selectedPid, rows.map(row => ({ moduleName: row.module_name, materialName: row.part_name, specs: row.part_specs, currentPrice: Number(row.part_cost || 0), note: `自主巡检：${advisor.detail || advisor.title}` })));
-      await updateAdvisorStatus(advisor.id, 'done');
-      await refreshAiCenter();
-      selectProjectTab('tender');
-      message.success(`已将 ${rows.length} 行物料转入谈价清单`);
-    } catch (error: any) { message.error(`转谈价项失败：${String(error?.message || error).slice(0, 120)}`); }
-  };
   const recommendationFeedback = async (recommendation: AiRecommendation, input: Omit<Parameters<typeof recordRecommendationOutcome>[0], 'recommendationId'>) => {
     if (!recommendation.id) return;
     try { await recordRecommendationOutcome({ recommendationId: recommendation.id, ...input }); await loadRecommendations(); message.success('已记录'); }
@@ -476,17 +456,18 @@ export default function Projects() {
   useEffect(() => {
     loadInsights();
     const onOpen = (event?: Event) => {
-      const generation = ++insightOpenGeneration.current;
+      ++insightOpenGeneration.current;
       const requested = consumeInsightTab(event);
-      setAiTab(requested === 'auto' ? 'diff' : requested);
+      const id=Number((event as CustomEvent)?.detail?.recordId || localStorage.getItem('costhub-focus-insight'));
+      localStorage.removeItem('costhub-focus-insight');
+      setFocusedInsight(Number.isSafeInteger(id) && id>0?id:undefined);
+      if(id)setInsightView('all');
+      setAiTab(requested === 'analysis' ? 'analysis' : 'diff');
       setInsightModal(true);
       loadInsights();
-      void refreshAiCenter().then(([advice, , audit]) => {
-        if (generation === insightOpenGeneration.current && requested === 'auto') setAiTab(audit.some((x: any) => x.status === 'unread') ? 'audit' : advice.some((x: any) => x.status === 'open') ? 'advice' : 'diff');
-      });
+      void loadRecommendations();
     };
     if (localStorage.getItem('costhub-open-insights-pending')) onOpen();
-    scheduleAutoCompare();
     const onDone = () => loadInsights();
     window.addEventListener('costhub-compare-done', onDone);
     window.addEventListener('costhub-open-insights', onOpen);
@@ -495,8 +476,18 @@ export default function Projects() {
       const detail = (e as CustomEvent).detail || {};
       const pid = detail.pid;
       if (pid) {
+        detail.__costhubHandled = true;
         try { sessionStorage.removeItem('costhub-open-project-pending'); } catch { }
-        selectProject(pid); setSelectedPid(pid); if (detail.tab) selectProjectTab(String(detail.tab));
+        if(selectProject(pid)===false)return; if(detail.skuId){setSelectedSkuId(Number(detail.skuId));setActiveTab(detail.tab && detail.tab!=='sku'?resolveProjectView(String(detail.tab)):'bom');}else if (detail.tab) setActiveTab(resolveProjectView(String(detail.tab)));
+        if(detail.negotiationEvidence)setPackageRequest({id:Date.now(),projectId:Number(pid),purpose:'negotiation',evidence:detail.negotiationEvidence});
+        if(Number.isSafeInteger(detail.quoteBatchId) && detail.quoteBatchId>0)setPendingTermsBatch({projectId:Number(pid),batchId:detail.quoteBatchId});
+        if(detail.targetDomain)void getTargets(Number(pid)).then(rows=>{
+          if(selectedProjectIdRef.current!==Number(pid))return;
+          const matches=rows.filter(row=>row.domain===detail.targetDomain);
+          if(matches.length!==1){message.info('目标依据已变化，请在本项目核对');return;}
+          setEditTarget(matches[0]);targetForm.setFieldsValue(matches[0]);setTargetModal(true);
+        }).catch(e=>message.error(String(e)));
+        if(detail.measureId)void getMeasures(Number(pid)).then(rows=>{if(selectedProjectIdRef.current!==Number(pid))return;const row=rows.find(m=>Number(m.id)===Number(detail.measureId));if(!row)throw Error('跟进记录不存在或不属于当前项目');setEditing(row);setMeasureModal(true);}).catch(e=>message.error(String(e)));
       }
     };
     window.addEventListener('costhub-open-project', onOpenProject);
@@ -576,7 +567,7 @@ export default function Projects() {
       const remGroups = (() => { try { const d = JSON.parse(ins.insight_json || '[]'); return d.length - 1; } catch { return 0; } })();
       notification.success({
         message: '已确认「' + g.name + '」为同一物料',
-        description: (save > 0.01 ? '若按最低价 ¥' + minP.toFixed(2) + ' 谈，每台最多可省 ¥' + save.toFixed(2) + '；' : '别名已沉淀，下次自动归组；') + (remGroups > 0 ? '本模块还剩 ' + remGroups + ' 组待处理，处理完自动归档' : '本模块情报已处理完，自动归档'),
+        description: (save > 0.01 ? '若按最低价 ¥' + formatMoney(minP) + ' 谈，每台最多可省 ¥' + formatMoney(save) + '；' : '别名已沉淀，下次自动归组；') + (remGroups > 0 ? '本模块还剩 ' + remGroups + ' 组待处理，处理完自动归档' : '本模块情报已处理完，自动归档'),
         placement: 'bottomRight', duration: 5,
         btn: <Button size="small" type="link" onClick={() => undoHandledInsight(ins, handledIdx)}>撤销</Button>,
       });
@@ -784,181 +775,32 @@ export default function Projects() {
     }
   };
   // 新增差异器件（add 到指定 SKU，弹窗保留作批量/复杂场景）
-  const saveAddPart = async () => {
-    const v = await addPartForm.validateFields();
-    await saveSkuDiff({ sku_id: v.target_sku, diff_type: 'add', module_name: v.module_name, part_name: v.part_name, part_model: v.part_model || '', quantity: v.quantity ?? 1, unit_cost: v.unit_cost || 0 });
-    setAddPartModal(false);
-    addPartForm.resetFields();
-    await refreshSkus();
-    message.success('已添加差异器件');
-  };
-  // 合并对比行：基座器件 + 所有 SKU 新增器件并集，每行带每个 SKU 的状态
-  const skuCompareRows = useMemo(() => {
-    const matchBase = (d: any, b: any) => d.part_name === b.part_name && d.part_model === b.part_model && (!d.module_name || d.module_name === b.module_name);
-    const rows: any[] = [];
-    boms.forEach((b: any) => {
-      rows.push({
-        key: `b-${b.id}`, _isAdd: false, module: b.module_name || '未分模块', name: b.part_name, model: b.part_model,
-        baseCost: b.part_cost || 0, baseQty: b.quantity || 1,
-        skus: skus.map(s => {
-          const diffs = skuDiffsMap[s.id] || [];
-          const rm = diffs.find(d => d.diff_type === 'remove' && matchBase(d, b));
-          if (rm) return { status: 'removed' as const };
-          const rp = diffs.find(d => d.diff_type === 'replace' && matchBase(d, b));
-          if (rp) return { status: 'replaced' as const, cost: rp.unit_cost || 0, qty: rp.quantity ?? (b.quantity || 1), newModel: rp.new_model || '' };
-          return { status: 'base' as const, cost: b.part_cost || 0, qty: b.quantity || 1 };
-        }),
-      });
-    });
-    const seen = new Set<string>();
-    skus.forEach(s => {
-      (skuDiffsMap[s.id] || []).filter((d: any) => d.diff_type === 'add').forEach((d: any) => {
-        const key = `${d.module_name}|${d.part_name}|${d.part_model}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-        rows.push({
-          key: `a-${key}`, _isAdd: true, module: d.module_name || '新增模块', name: d.part_name, model: d.part_model, baseCost: null, baseQty: null,
-          skus: skus.map(ss => {
-            const dd = (skuDiffsMap[ss.id] || []).find((x: any) => x.diff_type === 'add' && x.module_name === d.module_name && x.part_name === d.part_name && x.part_model === d.part_model);
-            return dd ? { status: 'added' as const, cost: dd.unit_cost || 0, qty: dd.quantity ?? 1 } : { status: 'none' as const };
-          }),
-        });
-      });
-    });
-    // 按模块分组排序（基座模块顺序在前，新增模块追加）
-    const modOrder = [...new Set(boms.map((b: any) => b.module_name || '未分模块'))];
-    const addMods = [...new Set(rows.filter(r => r._isAdd).map(r => r.module))].filter(m => !modOrder.includes(m));
-    rows.sort((a, b) => {
-      const oa = modOrder.indexOf(a.module) >= 0 ? modOrder.indexOf(a.module) : modOrder.length + addMods.indexOf(a.module);
-      const ob = modOrder.indexOf(b.module) >= 0 ? modOrder.indexOf(b.module) : modOrder.length + addMods.indexOf(b.module);
-      return oa - ob;
-    });
-    return rows;
-  }, [boms, skus, skuDiffsMap]);
-  // ====== SKU 差异 Excel 导入（与项目 BOM 导入同逻辑） ======
-  const [skuImportModal, setSkuImportModal] = useState(false);
-  const [skuImportRows, setSkuImportRows] = useState<any[]>([]);
-  const [skuImportTarget, setSkuImportTarget] = useState<number | null>(null);
-  const handleSkuImportFile = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const wb = XLSX.read(e.target?.result, { type: 'binary' });
-      const rows = XLSX.utils.sheet_to_json<any>(wb.Sheets[wb.SheetNames[0]]);
-      const nameKeys = ['器件名称', 'name', '名称', 'part_name', 'Description'];
-      const modelKeys = ['型号', 'model', 'part_model', 'MPN', '料号'];
-      const moduleKeys = ['模块', 'module', '模块名', 'module_name', '功能模块'];
-      const costKeys = ['单价', 'cost', '价格', 'price', '成本'];
-      const qtyKeys = ['数量', 'quantity', 'qty', '用量'];
-      const getVal = (r: any, keys: string[]) => { for (const k of keys) { if (r[k] !== undefined && r[k] !== '') return String(r[k]).trim(); } return ''; };
-      const parsed = rows.map(r => {
-        const name = getVal(r, nameKeys);
-        const costRaw = getVal(r, costKeys);
-        const qtyRaw = getVal(r, qtyKeys);
-        const cost = parseFloat(costRaw) || 0;
-        const quantity = qtyRaw ? parseFloat(qtyRaw) : 1;
-        const issues: string[] = [];
-        if (!name) issues.push('缺少器件名称');
-        if (costRaw && isNaN(parseFloat(costRaw))) issues.push(`单价"${costRaw}"非数字`);
-        if (qtyRaw && isNaN(parseFloat(qtyRaw))) issues.push(`数量"${qtyRaw}"非数字`);
-        if (cost <= 0 && name) issues.push('单价为0或缺失');
-        return { module_name: getVal(r, moduleKeys) || '未归类', name, model: getVal(r, modelKeys), cost, quantity, _issues: issues };
-      }).filter(r => r.name);
-      setSkuImportRows(parsed);
-      setSkuImportTarget(skus[0]?.id ?? null);
-      setSkuImportModal(true);
-    };
-    reader.readAsBinaryString(file);
-    return false;
-  };
-  // 判定导入动作：基座有同名同型号 → 替换（值同基座则还原/跳过）；否则新增；已有差异则更新
-  const skuImportAction = (row: any, skuId: number): { action: string; label: string } => {
-    const base = boms.find((b: any) => b.part_name === row.name && b.part_model === row.model && (row.module_name === '未归类' || b.module_name === row.module_name));
-    const existing = (skuDiffsMap[skuId] || []).filter((d: any) => d.part_name === row.name && d.part_model === row.model && (row.module_name === '未归类' || d.module_name === row.module_name));
-    const sameAsBase = base && base.part_cost === row.cost && (base.quantity || 1) === row.quantity;
-    if (base) {
-      if (sameAsBase && existing.length > 0) return { action: 'restore', label: '还原为基座（清除已有差异）' };
-      if (sameAsBase) return { action: 'skip', label: '与基座一致（跳过）' };
-      return { action: 'replace', label: `替换（基座 ¥${(base.part_cost || 0).toFixed(2)}×${base.quantity || 1} → ¥${row.cost.toFixed(2)}×${row.quantity}）` };
-    }
-    if (existing.some((d: any) => d.diff_type === 'add')) return { action: 'add', label: '更新已有新增器件' };
-    return { action: 'add', label: '新增器件' };
-  };
-  const doSkuImport = async () => {
-    if (!skuImportTarget) { message.warning('请选择目标 SKU'); return; }
-    let added = 0, replaced = 0, restored = 0, skipped = 0;
-    for (const row of skuImportRows) {
-      if ((row._issues || []).length > 0) continue;
-      const { action } = skuImportAction(row, skuImportTarget);
-      if (action === 'skip') { skipped++; continue; }
-      // 先清除该 SKU 中该器件的已有差异（保证幂等，避免重复行）
-      for (const d of (skuDiffsMap[skuImportTarget] || []).filter((x: any) => x.part_name === row.name && x.part_model === row.model && (row.module_name === '未归类' || x.module_name === row.module_name))) {
-        await deleteSkuDiff(d.id);
-      }
-      if (action === 'restore') { restored++; continue; }
-      await saveSkuDiff({ sku_id: skuImportTarget, diff_type: action === 'replace' ? 'replace' : 'add', module_name: row.module_name, part_name: row.name, part_model: row.model, quantity: row.quantity, unit_cost: row.cost });
-      if (action === 'replace') replaced++; else added++;
-    }
-    setSkuImportModal(false); setSkuImportRows([]);
-    const l = await getSkus(selectedPid!); setSkus(l);
-    setSkuDiffsMap(await getAllSkuDiffs(l.map(s => s.id)));
-    message.success(`导入完成：新增 ${added}，替换 ${replaced}，还原 ${restored}，跳过 ${skipped}`);
-  };
   // ====== 整机供应商（ODM） ======
   const [projectSuppliers, setProjectSuppliers] = useState<any[]>([]);
   const [psModalOpen, setPsModalOpen] = useState(false);
   const [psEditing, setPsEditing] = useState<any>(null);
   const [psForm] = Form.useForm();
-  const loadProjectSuppliers = async (pid: number) => setProjectSuppliers(await getProjectSuppliers(pid));
+  const loadProjectSuppliers = async (pid: number) => { const rows=await getProjectSuppliers(pid);if(selectedProjectIdRef.current===pid)setProjectSuppliers(rows); }
   // ODM 加权报价：Σ(启用供应商报价 × 份额) / Σ(份额)
   const odmWeightedPrice = projectSuppliers.filter(s => s.is_active).reduce((sum, s) => sum + (s.quoted_price || 0) * (s.share_ratio || 0) / 100, 0);
   const odmActiveCount = projectSuppliers.filter(s => s.is_active).length;
 
-  // AI 小结（本地模型可选增强：一句话概括最需关注的问题；失败静默降级）
-  const [healthAiSummary, setHealthAiSummary] = useState('');
-  const [healthAiLoading, setHealthAiLoading] = useState(false);
-  const runHealthSummary = async () => {
-    if (healthAiLoading || healthIssues.length === 0) return;
-    setHealthAiLoading(true);
-    setHealthAiSummary('');
-    try {
-      const url = await getSetting('local_ai_base_url', 'http://localhost:11434');
-      const model = await getSetting('local_ai_model', '');
-      if (!model) throw new Error('未配置本地模型');
-      const list = healthIssues.map(i => `- ${i.level === 'danger' ? '严重' : i.level === 'warn' ? '注意' : '提示'}：${i.title}（${i.detail}）`).join('\n');
-      let full = '';
-      await new Promise<void>((resolve, reject) => {
-        startOllamaStream(url, model,
-          [{ role: 'system', content: '你是成本管理助手。根据项目体检结果，用一句话（不超过60字）概括最需要关注的问题和优先级，直接给结论，不要列举条目。' },
-           { role: 'user', content: `项目 ${selectedProject?.code || ''} 体检结果：\n${list}` }],
-          t => { full += t; setHealthAiSummary(full); },
-          () => {}, () => resolve(), e => reject(new Error(e)),
-          { endpoint: 'native', json: false, think: false, num_predict: 4096, temperature: 0.3 },
-        );
-      });
-      logLocalAICall({
-        request_type: 'project_health',
-        material_name: selectedProject?.code || '',
-        system_prompt: '你是成本管理助手。根据项目体检结果，用一句话（不超过60字）概括最需要关注的问题和优先级，直接给结论，不要列举条目。',
-        user_prompt: '项目 ' + (selectedProject?.code || '') + ' 体检结果',
-        response_summary: full.slice(0, 200),
-        success: true,
-        model_name: model,
-      });
-    } catch (e: any) {
-      setHealthAiSummary('AI 小结不可用：' + String(e?.message || e).slice(0, 120) + '（规则检查结果仍准确）');
-    }
-    setHealthAiLoading(false);
-  };
-
   const selectProject = (pid: number) => {
-    setSelectedPid(pid); setDomainFocus(null); selectProjectTab('bom');
-    loadBOM(pid); loadReviews(pid); loadCostSnapshots(pid); loadMeasures(pid); loadTargets(pid); loadProjectSuppliers(pid); loadSkus(pid);
+    pid=Number(pid);if(!Number.isSafeInteger(pid) || pid<=0)return false;
+    if((window as any).__costhub_sku_editor_state?.flushDraft?.()===false)return false;
+    setLegacyBaseOpen(false);
+    setPackageRequest(null);
+    if(selectedProjectIdRef.current!==pid){setBoms([]);setReviews([]);setCostSnapshots([]);setMeasures([]);setTargets([]);setProjectSuppliers([]);setSkus([]);setSkuDiffsMap({});setBomCustomColumns([]);setBomSelKeys([]);}
+    selectedProjectIdRef.current=pid;
+    setSkuLoadedPid(null);setBomRead({pid:null,busy:false,error:''});setSkuRead({busy:false,error:''});
+    setSelectedPid(pid);setSelectedSkuId(null);setSkuModal(false); setDomainFocus(null); setActiveTab('bom');
+    void loadBOM(pid).catch(()=>{}); loadReviews(pid); loadCostSnapshots(pid); loadMeasures(pid); loadTargets(pid); loadProjectSuppliers(pid); void loadSkus(pid).catch(()=>{});
     // 切换项目时自动退出参照对比模式（要对比再重新选择参照项目）
     const referenceId = Number(projects.find((project: any) => project.id === pid)?.reference_project_id || 0);
     setRefProjPid(referenceId || null); setModRefMap({});
-    if (referenceId) getProjectBOMs(referenceId).then(setRefProjBoms).catch(() => setRefProjBoms([])); else setRefProjBoms([]);
+    if (referenceId) getProjectBOMs(referenceId).then(rows=>{if(selectedProjectIdRef.current===pid)setRefProjBoms(rows);}).catch(()=>{if(selectedProjectIdRef.current===pid)setRefProjBoms([]);}); else setRefProjBoms([]);
   };
-  const loadTargets = async (pid: number) => setTargets(await getTargets(pid));
+  const loadTargets = async (pid: number) => { const rows=await getTargets(pid);if(selectedProjectIdRef.current===pid)setTargets(rows); }
   // 模块级参照保留为高级入口：默认跟随顶部全局参照，也可对单个模块指定其他项目。
   const loadModRef = async (modName: string, pid: number) => {
     if (!pid) {
@@ -1018,7 +860,7 @@ export default function Projects() {
       });
       added++;
     }
-    await recordProjectCostSnapshot(selectedPid!, 'module_imported', `从参照项目导入模块「${modName}」 ${added} 件`);
+    await recordProjectCostSnapshot(selectedPid!, 'module_imported', `从参照项目导入模块「${modName}」 ${added} 件`); window.dispatchEvent(new CustomEvent('costhub-project-summary-updated',{detail:{projectId:selectedPid!}}));
     setModRefMap(prev => ({ ...prev, [modName]: { pid: refProjPid, items: refItems } }));
     loadBOM(selectedPid!); loadCostSnapshots(selectedPid!);
     scheduleAutoCompare(); // 参照导入也触发后台识别
@@ -1026,39 +868,42 @@ export default function Projects() {
   };
 
   const handleSaveProject = async () => {
+    if (projectSaving || specReadyCategory !== productCategory || specError) return;
+    setProjectSaving(true);
+    let projectCommitted=false;
     try {
-      const vals = await form.validateFields();
-      // 品类联动规格：显示器存 4 规格字段，其他品类只存关键规格，避免脏数据
-      const clean = vals.category === '显示器'
-        ? { ...vals, specs: '' }
-        : { ...vals, screen_size: '', resolution: '', refresh_rate: '', panel_type: '' };
-      const saved = await saveProject({ ...editing, ...clean });
+      const vals = await validateForm(form); if (!vals) return;
+      const { _specValues, _initialSkus, ...projectValues } = vals;
+      const clean = productCategory === '显示器' ? projectValues : { ...projectValues, screen_size: '', resolution: '', refresh_rate: '', panel_type: '' };
+      const saved = await saveProject({ ...editing, ...clean, category: productCategory }, specFields.map(field => ({ fieldId: Number(field.id), value: _specValues?.[String(field.id)] ?? '' })),editing?.id?undefined:{skus:_initialSkus || []});
+      projectCommitted=true;
       // ⚠️ 新项目驱动 AI 分析（2026-08-18 用户方向：成本数据不常变，新项目才是分析动力）——保存后通知 App 调度
       if (!editing?.id) window.dispatchEvent(new CustomEvent('costhub-project-saved', { detail: { projectId: saved, code: vals.code || '' } }));
       // 新品类自动入库（保证品类筛选下拉能选到）
-      if (vals.category && vals.category !== '未分类') {
+      if (productCategory !== '未分类') {
         try {
           const m = await import('../db');
           const cats = await m.getProductCategories();
-          if (!cats.some((c: any) => c.name === vals.category)) {
-            await m.saveProductCategory({ name: vals.category });
+          if (!cats.some((c: any) => c.name === productCategory)) {
+            await m.saveProductCategory({ name: productCategory });
             setCategories(await m.getProductCategories());
           }
         } catch { /* 品类入库失败不阻塞保存 */ }
       }
       if (editing?.id && selectedPid === editing.id) {
-        await recordProjectCostSnapshot(editing.id, 'rate_changed', '项目费率或基础信息调整');
+        await recordProjectCostSnapshot(editing.id, 'rate_changed', '项目费率或基础信息调整'); window.dispatchEvent(new CustomEvent('costhub-project-summary-updated',{detail:{projectId:editing.id}}));
         await loadCostSnapshots(editing.id);
       }
       setModalOpen(false);
       setEditing(null);
       form.resetFields();
       await loadProjects();
+      if(!projectValues.id && !editing?.id){setSelectedSkuId(null);setSelectedPid(saved);setActiveTab('bom');}
       message.success('保存成功');
     } catch (e) {
-      console.error('保存项目失败:', e);
-      message.error('保存失败: ' + (e instanceof Error ? e.message : String(e)));
-    }
+      if(projectCommitted)message.error(`项目资料已保存，后续快照或刷新失败，请核对当前项目：${String(e)}`);
+      else reportFormError(e,form);
+    } finally { setProjectSaving(false); }
   };
 
   // ===== BOM Import with module classification =====
@@ -1203,16 +1048,16 @@ export default function Projects() {
         mainCategory: row.main_category, subCategory: row.sub_category,
       });
     }
-    await recordProjectCostSnapshot(targetPid!, 'bom_import', `BOM批量导入 ${total} 条`);
+    await recordProjectCostSnapshot(targetPid!, 'bom_import', `BOM批量导入 ${total} 条`); window.dispatchEvent(new CustomEvent('costhub-project-summary-updated',{detail:{projectId:targetPid!}}));
     await loadCostSnapshots(targetPid!);
     setImportModal(false); loadBOM(targetPid!); loadProjects();
     message.destroy(msgKey);
     message.success(`导入完成: ${total} 条`);
-    scheduleAutoCompare(); // 后台自动识别物料差异（发现问题会提示）
+    scheduleAutoCompare(targetPid); // 导入目标可能不是当前选中的项目。
     } catch (e: any) {
       message.destroy(msgKey);
       console.error('BOM 导入失败', e);
-      message.error(`导入失败：${String(e?.message || e).slice(0, 200)}`);
+      message.error(`导入失败：${String(e?.message || e)}`);
     }
   };
 
@@ -1220,52 +1065,26 @@ export default function Projects() {
   const bomComplete = bomCostState.missing.length === 0;
   const bomTotal = bomCostState.total;
   const selectedProject = projects.find(p => p.id === selectedPid);
-  const wholeMachineCost = bomComplete ? bomTotal * (1 + ((selectedProject?.platform_fee_rate || 0) / 100)) : 0;
-  const bomTotalLabel = bomComplete ? `¥${bomTotal.toFixed(2)}` : '待补证据';
-  const wholeMachineCostLabel = bomComplete ? `¥${wholeMachineCost.toFixed(2)}` : '待补证据';
+  const baseWholeCost = costWithPlatformFee(bomComplete && boms.length ? bomTotal : null, selectedProject?.platform_fee_rate);
+  const wholeMachineCost = baseWholeCost.total ?? 0;
+  const bomTotalLabel = bomComplete ? `¥${formatMoney(bomTotal)}` : '待补证据';
+  const wholeMachineCostLabel = baseWholeCost.total == null ? '待核对' : `¥${platformMoney(wholeMachineCost)}`;
+  const readingCostState=sumBomCostStrict(comparisonBoms),readingSkuIssues=selectedSku?calcSku(selectedSku).issues:[];
+  const readingCost=readingCostState.missing.length || readingSkuIssues.length || !comparisonBoms.length?null:readingCostState.total;
+  const readingWholeCost=costWithPlatformFee(readingCost,selectedProject?.platform_fee_rate);
+  const calcSkuWhole=(sku:any)=>skuWithPlatformFee(calcSku(sku),selectedProject?.platform_fee_rate);
+  const awardedConfigMatches=awardBinding?.valid && (selectedSku?awardBinding.config===selectedSku.sku_code:awardBinding.isBaseConfig);
+  const currentFormal=selectedSkuId?selectedSku?.current_quote:selectedProject?.current_quote;
+  const configReady=skuLoadedPid===selectedPid && bomRead.pid===selectedPid && !skuRead.busy && !bomRead.busy;
+  const configName=selectedSku?.sku_code || selectedProject?.base_config || '基础配置';
+  const configurationBasis=selectedSku?.bom_state==='planned' ? `${configName} · 待导入 BOM`
+    : bomRead.error || skuRead.error ? `${configName} · 依据待核对`
+    : !configReady ? '正在读取配置'
+    : (selectedSkuId && !selectedSku) || readingSkuIssues.length ? `${configName} · 依据待核对`
+    : comparisonBoms.length ? `${configName} · 当前 BOM（${comparisonBoms.length} 行）` : `${configName} · 待导入 BOM`;
+  const pendingModules=configReady && selectedSku?.bom_state!=='planned' ? comparisonBoms.filter(row=>!row.module_name?.trim() || row.module_name===PENDING_MODULE).length : 0;
 
-  // ====== AI 体检（规则驱动：BOM 完整性/目标/快照/同品类价差） ======
-  const [healthIssues, setHealthIssues] = useState<HealthIssue[]>([]);
-  const [peerBomsCache, setPeerBomsCache] = useState<Record<number, any[]>>({});
-  useEffect(() => {
-    if (!selectedPid) return;
-    (async () => {
-      try {
-        // 同品类其他项目 BOM（按 project.category 分组，缓存避免重复拉取）
-        const cat = selectedProject?.category || '未分类';
-        const peers = projects.filter((p: any) => p.id !== selectedPid && (p.category || '未分类') === cat);
-        const need = peers.filter((p: any) => !peerBomsCache[p.id]);
-        if (need.length > 0) {
-          const loaded = await Promise.all(need.map((p: any) => getProjectBOMs(p.id)));
-          setPeerBomsCache(prev => {
-            const n = { ...prev };
-            need.forEach((p: any, i: number) => { n[p.id] = loaded[i]; });
-            return n;
-          });
-        }
-        const peerBoms = peers.map((p: any) => ({ projectId: p.id, code: p.code, boms: peerBomsCache[p.id] || [] }));
-        setHealthIssues(computeProjectHealth({
-          projectId: selectedPid,
-          code: selectedProject?.code || '',
-          boms,
-          targets,
-          snapshots: costSnapshots,
-          peerBoms,
-        }));
-      } catch (e) { console.warn('体检计算失败:', e); }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedPid, boms, targets, costSnapshots, projects, selectedProject?.category]);
-  // 领域聚合用于顶部目标达成；模块聚合继续用于 BOM 分组和成本分析。
-  const moduleSummary: Record<string, number> = {};
-  const domainSummary: Record<string, number> = {};
   const groupedBOMs: Record<string, any[]> = {};
-  boms.filter(b => bomPriceState(b) === 'confirmed' && bomQuantityState(b) === 'confirmed').forEach(b => {
-    const module = b.module_name || '未归类';
-    const domain = b.main_category || '其他';
-    moduleSummary[module] = (moduleSummary[module] || 0) + (b.part_cost || 0) * b.quantity;
-    domainSummary[domain] = (domainSummary[domain] || 0) + (b.part_cost || 0) * b.quantity;
-  });
   const visibleBoms = boms.filter(b => {
     const matchesDomain = !domainFocus || (b.main_category || '其他') === domainFocus;
     const q = bomSearch.trim().toLowerCase();
@@ -1378,46 +1197,29 @@ export default function Projects() {
 
   const bomInlineFields = ['module_name', 'main_category', 'sub_category', 'cost_layer', 'part_name', 'part_model', 'part_cost', 'quantity', 'remark'];
   const commitInlineBomCell = async (row: any, field: string, value: number | string | null) => {
-    if (!selectedPid || value == null) { setInlineBomCell(null); return; }
-    if (field.startsWith('custom:')) {
-      const fieldKey = field.slice('custom:'.length);
-      let customData: Record<string, unknown> = {};
-      try { customData = JSON.parse(row.custom_data || '{}'); } catch { customData = {}; }
-      const definition = bomCustomColumns.find((column: any) => column.field_key === fieldKey);
-      if (definition?.data_type === 'number' && !Number.isFinite(Number(value))) { setInlineBomCell(null); return; }
-      customData[fieldKey] = definition?.data_type === 'number' ? Number(value) : String(value);
-      setInlineBomCell(null);
-      await updateBOMCustomData(row.id, customData);
-      await recordProjectCostSnapshot(selectedPid, 'bom_custom_field_changed', `调整BOM自定义列：${definition?.title || fieldKey}`);
-      await Promise.all([loadBOM(selectedPid), loadCostSnapshots(selectedPid)]);
-      return;
-    }
-    const numericField = field === 'part_cost' || field === 'quantity';
-    if (numericField && !Number.isFinite(Number(value))) { setInlineBomCell(null); return; }
-    const nextCost = field === 'part_cost' ? Number(value) : Number(row.part_cost || 0);
-    const nextQuantity = field === 'quantity' ? Number(value) : Number(row.quantity || 0);
-    const nextModule = field === 'module_name' ? String(value) : (row.module_name || '');
-    const nextRemark = field === 'remark' ? String(value) : (row.remark || '');
-    const nextName = field === 'part_name' ? String(value) : (row.part_name || '');
-    const nextModel = field === 'part_model' ? String(value) : (row.part_model || '');
-    const nextMainCategory = field === 'main_category' ? String(value) : (row.main_category || '');
-    const nextSubCategory = field === 'sub_category' ? String(value) : (row.sub_category || '');
-    const nextCostLayer = field === 'cost_layer' ? String(value) : (row.cost_layer || 'material');
-    if (field === 'cost_layer' && !['material', 'packaging', 'odm_processing'].includes(nextCostLayer)) { setInlineBomCell(null); message.warning('成本层只能选择物料、包装或 ODM 加工'); return; }
-    if ((field === 'part_name' || field === 'part_model') && !String(value).trim()) { setInlineBomCell(null); message.warning(`${field === 'part_name' ? '器件名称' : '型号'}不能为空`); return; }
-    setInlineBomCell(null);
+    if (!selectedPid || inlineBomSaving.current || inlineBomCancelled.current) return;
+    const fail=(text:string)=>{setInlineBomCell(cell=>cell && cell.id===row.id && cell.field===field?{...cell,busy:false,error:text}:cell);message.error(text);};
+    if(value==null){fail('此字段尚未填写，请按原资料补齐后再保存。');return;}
+    const numeric=field==='part_cost' || field==='quantity' || bomCustomColumns.some(column=>field==='custom:'+column.field_key && column.data_type==='number');
+    if(numeric && (!Number.isFinite(Number(value)) || field==='part_cost' && Number(value)<0 || field==='quantity' && Number(value)<=0)){fail(field==='quantity'?'单台用量须大于零；移除器件请用删除操作。':'请填写有效数字；单价不能为负数。');return;}
+    if((field==='part_name' || field==='part_model') && !String(value).trim()){fail('器件名称或型号不能为空，请填写原资料中的值。');return;}
+    if(field==='cost_layer' && !['material','packaging','odm_processing'].includes(String(value))){fail('成本层只能选择物料、包装或 ODM 加工。');return;}
+    inlineBomSaving.current=true;setInlineBomCell(cell=>cell && cell.id===row.id && cell.field===field?{...cell,busy:true,error:''}:cell);let saved=false;
     try {
-      await updateBOMItem(row.id, nextQuantity, nextModule, nextRemark, true, {
-        partName: nextName, partModel: nextModel, cost: nextCost,
-        mainCategory: nextMainCategory, subCategory: nextSubCategory, costLayer: nextCostLayer,
-      });
-      await Promise.all([loadBOM(selectedPid), loadCostSnapshots(selectedPid)]);
-      scheduleAutoCompare();
-      message.success('已自动保存');
-    } catch (e: any) {
-      message.error(`保存失败：${e?.message || '请重试'}`);
-      await loadBOM(selectedPid);
-    }
+      if(field.startsWith('custom:')){
+        const key=field.slice(7);let data:Record<string,unknown>={};try{data=JSON.parse(row.custom_data || '{}');}catch{/* existing empty custom fields */}
+        data[key]=numeric?Number(value):String(value);await updateBOMCustomData(row.id,data);saved=true;
+        await recordProjectCostSnapshot(selectedPid,'bom_custom_field_changed','调整BOM自定义列'); window.dispatchEvent(new CustomEvent('costhub-project-summary-updated',{detail:{projectId:selectedPid}}));
+      } else {
+        await updateBOMItem(row.id,field==='quantity'?Number(value):Number(row.quantity || 0),field==='module_name'?String(value):row.module_name || '',field==='remark'?String(value):row.remark || '',true,{
+          partName:field==='part_name'?String(value):row.part_name || '',partModel:field==='part_model'?String(value):row.part_model || '',cost:field==='part_cost'?Number(value):Number(row.part_cost || 0),
+          mainCategory:field==='main_category'?String(value):row.main_category || '',subCategory:field==='sub_category'?String(value):row.sub_category || '',costLayer:field==='cost_layer'?String(value):row.cost_layer || 'material',
+        });saved=true;
+      }
+      setInlineBomCell(cell=>cell && cell.id===row.id && cell.field===field?null:cell);
+      await Promise.all([loadBOM(selectedPid),loadCostSnapshots(selectedPid)]);scheduleAutoCompare();message.success('已自动保存');
+    } catch(error) {if(saved){setInlineBomCell(cell=>cell && cell.id===row.id && cell.field===field?null:cell);message.error('BOM 字段已保存，后续快照或刷新失败：'+String(error));}else fail('字段保存遇到问题：'+String(error)+'；内容已保留，请核对后重试。');}
+    finally{inlineBomSaving.current=false;}
   };
 
   const spreadsheetEditableFields = [...bomInlineFields, ...bomCustomColumns.map((column: any) => `custom:${column.field_key}`)];
@@ -1426,6 +1228,8 @@ export default function Projects() {
     window.setTimeout(() => document.querySelector<HTMLElement>(`[data-bom-cell="${row.id}:${CSS.escape(field)}"]`)?.focus(), 0);
   };
   const beginSpreadsheetEdit = (row: any, field: string) => {
+    if(inlineBomSaving.current)return;
+    inlineBomCancelled.current=false;
     setSpreadsheetCell({ id: row.id, field });
     if (bomInlineFields.includes(field)) {
       setInlineBomCell({ id: row.id, field, value: Number(row[field] || 0) });
@@ -1530,7 +1334,7 @@ export default function Projects() {
       if (changed) touched++;
     }
     if (touched > 0) {
-      await recordProjectCostSnapshot(selectedPid, 'bom_paste', `从剪贴板粘贴 ${touched} 行 BOM`);
+      await recordProjectCostSnapshot(selectedPid, 'bom_paste', `从剪贴板粘贴 ${touched} 行 BOM`); window.dispatchEvent(new CustomEvent('costhub-project-summary-updated',{detail:{projectId:selectedPid}}));
       await Promise.all([loadBOM(selectedPid), loadCostSnapshots(selectedPid)]);
       message.success(`已粘贴 ${touched} 行`);
     }
@@ -1539,7 +1343,7 @@ export default function Projects() {
   const getSpreadsheetCellProps = (row: any, field: string, editable = false) => {
     const active = spreadsheetCell?.id === row.id && spreadsheetCell?.field === field;
     return {
-      className: `bom-grid-cell${editable ? ' bom-editable-cell' : ''}${active ? ' bom-cell-active' : ''}`,
+      className: `bom-grid-cell${inlineBomCell && inlineBomCell.id===row.id && inlineBomCell.field===field && inlineBomCell.error?' costhub-field-error':''}${editable ? ' bom-editable-cell' : ''}${active ? ' bom-cell-active' : ''}`,
       tabIndex: editable ? 0 : -1,
       'data-bom-cell': `${row.id}:${field}`,
       onClick: () => setSpreadsheetCell({ id: row.id, field }),
@@ -1554,23 +1358,26 @@ export default function Projects() {
   // 模块分组和全量表格共用同一套行内编辑器：双击即可编辑，失焦自动写库。
   const renderInlineBomEditor = (row: any, field: string, value: unknown, fallback?: React.ReactNode) => {
     const editor = inlineBomCell;
-    if (!editor || editor.id !== row.id || editor.field !== field) return fallback ?? (value == null || value === '' ? <span className="bom-inline-empty">—</span> : String(value));
+    if (!editor || editor.id !== row.id || editor.field !== field) {
+      const display=fallback ?? (value == null || value === '' ? <span className="bom-inline-empty">—</span> : String(value)),origin=field==='part_cost'?bomQuoteSource(row):null;
+      return origin?.batchId && selectedPid?<Space size={2}>{display}<QuoteImportHistoryButton projectId={selectedPid} batchId={origin.batchId} locate={{current:row,origin}} label={<FileTextOutlined />} ariaLabel={`查看 ${row.part_name} 单价来源`} /></Space>:display;
+    }
     if (field === 'cost_layer') {
-      return <Select autoFocus size="small" value={String(editor.value || 'material')} options={[['material', '物料'], ['packaging', '包装'], ['odm_processing', 'ODM加工']].map(([optionValue, label]) => ({ value: optionValue, label }))} onChange={next => commitInlineBomCell(row, field, next)} onBlur={() => setInlineBomCell(null)} style={{ width: '100%' }} />;
+      return <div><Select status={editor.error?'error':undefined} aria-invalid={!!editor.error} disabled={editor.busy} autoFocus size="small" value={String(editor.value || 'material')} options={[['material', '物料'], ['packaging', '包装'], ['odm_processing', 'ODM加工']].map(([optionValue, label]) => ({ value: optionValue, label }))} onChange={next => commitInlineBomCell(row, field, next)} onBlur={() => {if(!inlineBomSaving.current && !editor.error)setInlineBomCell(null);}} style={{ width: '100%' }} />{editor.error && <small className="costhub-field-help">{editor.error}</small>}</div>;
     }
-    const numeric = field === 'part_cost' || field === 'quantity';
+    const numeric = field === 'part_cost' || field === 'quantity' || bomCustomColumns.some(column=>field==='custom:'+column.field_key && column.data_type==='number');
     if (numeric) {
-      return <InputNumber autoFocus size="small" min={0} precision={field === 'part_cost' ? 4 : 6} controls={false} value={Number(editor.value || 0)}
-        onChange={next => setInlineBomCell(cell => cell ? { ...cell, value: Number(next ?? 0) } : cell)}
-        onPressEnter={event => event.currentTarget.blur()}
-        onKeyDown={event => { if (event.key === 'Escape') setInlineBomCell(null); }}
-        onBlur={() => commitInlineBomCell(row, field, editor.value)} />;
+      return <div><InputNumber status={editor.error?'error':undefined} aria-invalid={!!editor.error} disabled={editor.busy} autoFocus size="small" min={field.startsWith('custom:')?undefined:0} precision={field === 'quantity' ? 6 : 4} controls={false} value={Number(editor.value || 0)}
+        onChange={next => setInlineBomCell(cell => cell ? { ...cell, error:'', value: Number(next ?? 0) } : cell)}
+        onPressEnter={event => (event.target as HTMLInputElement).blur()}
+        onKeyDown={event => { if (event.key === 'Escape') {inlineBomCancelled.current=true;setInlineBomCell(null);} }}
+        onBlur={() => commitInlineBomCell(row, field, editor.value)} />{editor.error && <small className="costhub-field-help">{editor.error}</small>}</div>;
     }
-    return <Input autoFocus size="small" value={String(editor.value ?? '')}
-      onChange={event => setInlineBomCell(cell => cell ? { ...cell, value: event.target.value } : cell)}
+    return <div><Input status={editor.error?'error':undefined} aria-invalid={!!editor.error} disabled={editor.busy} autoFocus size="small" value={String(editor.value ?? '')}
+      onChange={event => setInlineBomCell(cell => cell ? { ...cell, error:'', value: event.target.value } : cell)}
       onPressEnter={event => event.currentTarget.blur()}
-      onKeyDown={event => { if (event.key === 'Escape') setInlineBomCell(null); }}
-      onBlur={() => commitInlineBomCell(row, field, editor.value)} />;
+      onKeyDown={event => { if (event.key === 'Escape') {inlineBomCancelled.current=true;setInlineBomCell(null);} }}
+      onBlur={() => commitInlineBomCell(row, field, editor.value)} />{editor.error && <small className="costhub-field-help">{editor.error}</small>}</div>;
   };
   const editableBomCols: any[] = bomCols.map((column: any) => {
     const field = String(column.dataIndex || '');
@@ -1599,12 +1406,7 @@ export default function Projects() {
         let data: Record<string, unknown> = {};
         try { data = JSON.parse(row.custom_data || '{}'); } catch { data = {}; }
         const current = data[column.field_key] == null ? '' : String(data[column.field_key]);
-        if (inlineBomCell?.id === row.id && inlineBomCell?.field === field) {
-          return column.data_type === 'number'
-            ? <InputNumber autoFocus size="small" controls={false} min={0} precision={4} value={Number(inlineBomCell?.value || 0)} onChange={next => setInlineBomCell(cell => cell ? { ...cell, value: Number(next || 0) } : cell)} onPressEnter={event => event.currentTarget.blur()} onBlur={() => commitInlineBomCell(row, field, inlineBomCell?.value ?? current)} />
-            : <Input autoFocus size="small" value={String(inlineBomCell?.value ?? '')} onChange={event => setInlineBomCell(cell => cell ? { ...cell, value: event.target.value } : cell)} onPressEnter={event => event.currentTarget.blur()} onBlur={() => commitInlineBomCell(row, field, inlineBomCell?.value ?? current)} />;
-        }
-        return current || <span className="bom-custom-empty">—</span>;
+        return renderInlineBomEditor(row,field,current,current || <span className="bom-custom-empty">—</span>);
       },
     };
   });
@@ -1650,7 +1452,7 @@ export default function Projects() {
         customData: (() => { try { return JSON.parse(row.custom_data || '{}'); } catch { return {}; } })(),
       });
     }
-    await recordProjectCostSnapshot(selectedPid, 'parts_duplicated', `复制 ${rows.length} 行 BOM`);
+    await recordProjectCostSnapshot(selectedPid, 'parts_duplicated', `复制 ${rows.length} 行 BOM`); window.dispatchEvent(new CustomEvent('costhub-project-summary-updated',{detail:{projectId:selectedPid}}));
     setBomSelKeys([]);
     await loadBOM(selectedPid);
     await loadCostSnapshots(selectedPid);
@@ -1677,108 +1479,155 @@ export default function Projects() {
     message.success(`已删除列「${column.title}」`);
   };
 
+  const exportProjectBOM = () => { const data = boms.map(b => ({ 模块: b.module_name, 大类: b.main_category, 子类: b.sub_category, 器件名称: b.part_name, 型号: b.part_model, 规格:b.part_specs, 单价: b.part_cost, 数量: b.quantity, 小计: bomExtendedCostStrict(b), ...(() => { try { const d = JSON.parse(b.custom_data || '{}'); return Object.fromEntries(bomCustomColumns.map((column: any) => [column.title, d[column.field_key] ?? ''])); } catch { return {}; } })(), 备注: b.remark })); const ws = XLSX.utils.json_to_sheet(data); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'BOM'); XLSX.writeFile(wb, `BOM_${projects.find(p => p.id === selectedPid)?.code || 'export'}.xlsx`); message.success('已导出'); };
+  const exportClassification=async()=>{
+    if(!selectedPid)return;const pid=selectedPid,skuId=selectedSkuId || undefined,code=selectedProject?.code || String(pid),config=selectedSku?.sku_code || selectedProject?.base_config || '基础配置';
+    try{const [basis,quotes]=await Promise.all([getSkuBomBasis(pid,skuId),getTenderQuoteBatches(pid)]);if(basis.sku?.bom_state==='planned' || !basis.boms.length)throw new Error('该配置尚未录入 BOM，请先导入后再交给研发补分类');const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(classificationExportRows(classificationBasis(basis.boms,quotes),config)),'分类补充');XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['填写说明'],['只填写大类、子类、模块；可只返回部分行，保留器件信息和原稿标识。'],['通过项目导入报价入口导回，将自动选择仅补分类／模块；空格不清空已有分类。'],['原稿标识缺失的同料多行仍需人工对应，不按顺序猜归属。']]),'填写说明');XLSX.writeFile(wb,`分类补充_${code}_${config}.xlsx`.replace(/[<>:"/\\|?*]/g,'_'));message.success('已导出当前配置分类表；研发可只填写和返回部分行');}catch(e){message.error(`分类补充表未生成：${String(e)}`);}
+  };
+  const refreshProject = async () => {
+    if (!selectedPid) return;
+    await Promise.all([loadProjects(), loadBOM(selectedPid), loadReviews(selectedPid), loadCostSnapshots(selectedPid), loadMeasures(selectedPid), loadTargets(selectedPid), loadProjectSuppliers(selectedPid), loadSkus(selectedPid)]);
+  };
+  const openProjectAI = () => {
+    const task = workspace === 'competitor' ? '核对本项目与竞品的规格、模块投入、拆机事实及成本估算依据' : workspace === 'measures' ? '梳理本项目已有谈价跟进、供应商反馈、价格生效及采购收益依据' : '读取本项目的报价与成本决策摘要，解释报价变化并列出最多三项优先核对的问题';
+    localStorage.setItem('costhub-ai-prompt-pending', JSON.stringify({ prompt:`请在本机${task}。项目代号：${selectedProject?.code || ''}，项目 ID：${selectedPid}。${selectedSku ? `当前子项目 SKU：${selectedSku.sku_code}，读取 query_project_bom 时传 sku_code，不要用基础 BOM 代替该配置，也不要把父项目行写工具用于修改 SKU。` : ''}先调用本地工具读取真实数据；区分 BOM 核算、供应商报价和定点记录，缺失保持未知，金额用工具复算。只读分析并给出下一步建议，引用原稿或版本依据。内部报价、供应商、BOM 和附件不得上传云端；不要直接修改业务记录。`, auto:false }));
+    window.dispatchEvent(new CustomEvent('costhub-ai-ctx', { detail:{label:`项目 · ${selectedProject?.code || selectedPid}${selectedSku ? ' / '+selectedSku.sku_code:''}`} }));
+    window.dispatchEvent(new Event('costhub-ai-focus'));
+    window.dispatchEvent(new Event('costhub-open-ai-prompt'));
+  };
+
+  const skuChartData = [
+    { name: `基座 ${projects.find(p => p.id === selectedPid)?.code || ''}`, value: baseWholeCost.total },
+    ...skus.map(s => { const c=calcSkuWhole(s);return {name:s.sku_code,value:c.issues.length ? null : c.cost}; }),
+  ];
+  const readSkuHistory=async()=>{
+    if(!selectedSku || !selectedPid)return;
+    const requestId=++skuHistoryRequest.current,sku=selectedSku,pid=selectedPid;setSkuHistoryBusy(true);
+    try{
+      const versions=(await getProjectBOMVersions(pid)).filter(v=>{try{return JSON.parse(v.sku_snapshot_json || '[]').some((s:any)=>s.id===sku.id);}catch{return false;}});
+      const rows=await Promise.all(versions.map(async v=>{
+        const saved=JSON.parse(v.sku_snapshot_json).find((s:any)=>s.id===sku.id);
+        const base=(await getProjectBOMVersionLines(v.id)).map(b=>({...b,part_cost:b.unit_cost,part_specs:b.specs}));
+        const cost=calcSkuCostFn(base,saved.diffs || [],v.total_cost || 0);
+        const whole=costWithPlatformFee(v.total_cost==null || cost.issues.length ? null : cost.cost,v.platform_fee_rate);
+        return {id:v.id,version:v.version_name,quoteDate:saved.quote_date || '',source:saved.source_file_name || '',sourceBatchId:saved.source_batch_id,cost:whole.total,bomCost:cost.cost,feeRate:v.platform_fee_rate,diffs:saved.diffs.length};
+      }));
+      if(requestId===skuHistoryRequest.current)setSkuHistory(rows);
+    }catch(e){if(requestId===skuHistoryRequest.current)message.error(`读取 SKU 历史失败：${String(e)}`);}
+    finally{if(requestId===skuHistoryRequest.current)setSkuHistoryBusy(false);}
+  };
+  const skuOption = skus.length === 0 ? null : {
+    tooltip: { ...chartTooltip('axis'), valueFormatter: (v: number) => `¥${formatMoney(Number(v))}` },
+    grid: { left: 60, right: 20, top: 24, bottom: 5, containLabel: true },
+    xAxis: { type: 'category', data: skuChartData.map(d => d.name), axisLabel: { color: chartTextMuted(), fontSize: 11 }, axisTick: { show: false } },
+    yAxis: { type: 'value', name: '成本(¥)', axisLabel: { color: chartTextMuted(), fontSize: 10.5 }, splitLine: { lineStyle: { color: 'rgba(0,0,0,0.06)' } } },
+    series: [{
+      name: '整机成本（含平台分摊费）', type: 'bar', barWidth: '38%',
+      // 系列级颜色（图例铁律）：基座蓝、SKU 紫
+      itemStyle: { color: barGradient('#0A84FF'), borderRadius: [6, 6, 0, 0] },
+      data: skuChartData.map(d => ({
+        value: d.value,
+        itemStyle: { color: barGradient(d.name.startsWith('基座') ? '#0A84FF' : '#5E5CE6'), borderRadius: [6, 6, 0, 0] },
+      })),
+      label: { show: true, position: 'top', formatter: (p: any) => `¥${formatMoney(Number(p.value))}`, fontSize: 10, color: chartTextMuted() },
+    }],
+  };
+
+  useEffect(()=>{const el=contextHeaderRef.current;if(!el || !pageActive)return;return observeResize([el],()=>el.parentElement?.style.setProperty('--project-context-height',`${el.offsetHeight}px`));},[selectedPid,pageActive]);
+  const selectConfiguration=(id:number)=>{
+    if((window as any).__costhub_sku_editor_state?.flushDraft?.()===false)return false;
+    setSelectedSkuId(id || null);setLegacyBaseOpen(false);
+    if(workspace==='bom')setActiveTab('bom');
+  };
+  const configurationEditor=<section className="project-config-bom" aria-label="当前配置 BOM">
+    <div className="project-config-bom-heading"><h2>BOM · {selectedSku?selectedSku.sku_code:selectedProject?.base_config || '基础配置'}</h2><Space wrap><Button size="small" onClick={()=>{if(selectedSku){setSkuEdit(selectedSku);skuForm.setFieldsValue(selectedSku);setSkuModal(true);}else openProjectEditor(selectedProject);}}>编辑配置信息</Button>{selectedSku && <Button size="small" loading={skuHistoryBusy} onClick={()=>void readSkuHistory()}>配置成本历史</Button>}</Space></div>
+    {selectedSkuId && !selectedSku?<p role="status">正在读取所选配置…</p>:<SkuBomEditor key={`${selectedPid}:${selectedSkuId || 0}`} projectId={selectedPid!} sku={selectedSku} platformFeeRate={selectedProject?.platform_fee_rate} showImport={false} onSaved={async()=>{await Promise.all([loadSkus(selectedPid!),loadBOM(selectedPid!),loadCostSnapshots(selectedPid!)]);}} />}
+    {!!selectedSku && !!skuHistory.length && <Table aria-label="SKU 成本历史" size="small" rowKey="id" dataSource={skuHistory} pagination={{pageSize:10}} columns={[{title:'历史版本',dataIndex:'version'},{title:'报价日期',dataIndex:'quoteDate'},{title:'整机成本（含平台费）',render:(_,row:any)=>row.cost==null?'待核对':`¥${platformMoney(row.cost)}`}]} />}
+  </section>;
+
+  const hasLocalEdits=modalOpen || bomModal || skuModal || targetModal || importModal || !!inlineBomCell;
+  useEffect(()=>{
+    localEditRef.current=hasLocalEdits;
+    if(pageActive && !hasLocalEdits && projectRefreshPending)void refreshSelectedProject();
+  },[hasLocalEdits,pageActive,projectRefreshPending]);
+  async function refreshSelectedProject(){
+    const pid=selectedProjectIdRef.current;if(!pid)return;
+    const editor=(window as any).__costhub_sku_editor_state;
+    if(localEditRef.current || editor?.projectId===pid && editor.dirty){setProjectRefreshPending(true);return;}
+    try{await Promise.all([loadProjects(),loadBOM(pid),loadSkus(pid),loadTargets(pid),loadCostSnapshots(pid)]);if(selectedProjectIdRef.current===pid)setProjectRefreshPending(false);}
+    catch(error){if(selectedProjectIdRef.current===pid){setProjectRefreshPending(true);message.warning(`项目数据尚未完整刷新，原编辑保留：${String(error)}`);}}
+  }
+
   return (
     <div className="projects-page">
-      <div className="page-title projects-page-title"><FileTextOutlined /> 项目管理 <span className="projects-page-actions"><Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(null); form.resetFields(); setModalOpen(true); }}>新建项目</Button><Button size="small" icon={<TagOutlined />} onClick={() => { setCatModalOpen(true); setNewCatName(''); }}>品类管理</Button></span></div>
+      <div className="page-title projects-page-title"><FileTextOutlined /> 项目管理 <span className="projects-page-actions"><Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => openProjectEditor()}>新建项目</Button><Button size="small" icon={<DollarOutlined />} onClick={() => setPlatformFeeOpen(true)}>平台分摊费</Button><Button size="small" icon={<TagOutlined />} onClick={() => { setCatModalOpen(true); setNewCatName(''); }}>品类管理</Button></span></div>
         <main className="projects-main projects-main-full">
           {!selectedPid && (
-            <div className="project-empty-state content-card"><FileTextOutlined /><h2>选择一个项目开始</h2><p>从左侧项目导航进入 BOM、目标成本、报价和复盘工作区。</p></div>
+            <div className="project-empty-state content-card"><FileTextOutlined /><h2>选择一个项目开始</h2><p>从左侧选择项目，上传 ODM 报价；审核、竞品对标和谈价跟进都在项目里完成。</p></div>
           )}
           {selectedPid && (
         <div className="content-card projects-detail-card">
           <div className="project-detail-scroll">
-          <div className="project-sticky-header">
-            <div className="project-detail-title"><span className="eyebrow">当前项目</span><h1>{selectedProject?.code} {selectedProject?.name}</h1><span className="project-detail-spec">{[selectedProject?.category || '显示器', ...((selectedProject?.category || '显示器') === '显示器' ? [selectedProject?.screen_size, selectedProject?.resolution, selectedProject?.refresh_rate, selectedProject?.panel_type] : [selectedProject?.specs])].filter(value => String(value || '').trim()).join(' · ')}</span></div>
-            <div className="project-detail-actions"><CostPackageButton project={selectedProject} boms={boms} targets={targets} measures={measures} reviews={reviews} snapshots={costSnapshots} /><Button size="small" icon={<UploadOutlined />} onClick={() => selectProjectTab('tender')}>导入报价</Button><Button size="small" onClick={() => { setEditing(selectedProject); form.setFieldsValue(selectedProject); setModalOpen(true); }}>编辑项目</Button><Button type="primary" size="small" icon={<PlusOutlined />} onClick={async () => { setAllParts(await getParts('', '', '')); setBomEdit(null); bomForm.resetFields(); bomForm.setFieldsValue({ _addMode: 'module', quantity: 1, _quantity: 1, _cost: 0 }); setBomModal(true); }}>新增器件</Button></div>
-          </div>
-          <div className="project-summary-strip"><span><small>可分解成本</small><b>{bomTotalLabel}</b></span><span><small>标准成本</small><b>{wholeMachineCostLabel}</b></span><span><small>平台费率</small><b>{selectedProject?.platform_fee_rate || 0}%</b></span><span><small>BOM行</small><b>{boms.length} 项</b></span></div>
-          {!bomComplete && <Alert type="warning" showIcon message={`当前 BOM 有 ${bomCostState.missing.length} 行价格或数量证据缺口`} description="缺口不会按 0 计入成本；补齐后才能冻结目标成本或使用完整成本口径。" style={{ marginBottom: 14 }} />}
-          <div className="module-target-section"><div className="section-heading"><div><span className="eyebrow">成本控制</span><h2>领域目标达成</h2><small className="section-caption">按 BOM 大类汇总实际成本，与领域目标逐项核对</small></div><Button size="small" type="link" onClick={() => setDomainFocus(null)}>清除筛选</Button></div><div className="module-target-grid">{Object.entries(domainSummary).map(([name, cost]) => { const target = targets.find((t: any) => t.domain === name)?.target_cost || 0; const diff = target ? cost - target : 0; const pct = target ? Math.min(100, (cost / target) * 100) : 0; const good = target > 0 && diff <= 0; return <button key={name} className={`module-target-card ${domainFocus === name ? 'is-selected' : ''}`} onClick={() => setDomainFocus(domainFocus === name ? null : name)}><div className="module-target-meta"><b>{name}</b><span>{target ? (good ? `达成，可降 ¥${Math.abs(diff).toFixed(2)}` : `超目标 ¥${diff.toFixed(2)}`) : '未设目标'}</span></div><div className="module-target-values"><strong>¥{cost.toFixed(2)}</strong><small>{target ? `目标 ¥${target.toFixed(2)}` : '目标 —'}</small></div><div className="module-target-track"><i style={{ width: `${pct}%`, background: target ? (good ? '#28A56A' : '#E45A5A') : '#94A3B8' }} /><em style={{ left: target ? '100%' : '0%' }} /></div></button>; })}</div></div>
-          {/* AI 体检条（规则驱动，点击问题直达对应 tab） */}
-          {healthIssues.length > 0 && (
-            <div style={{ marginBottom: 14, border: healthIssues.some(i => i.level === 'danger') ? '1.5px solid #FECACA' : '1px solid #FDE68A', borderRadius: 10, padding: '10px 14px', background: healthIssues.some(i => i.level === 'danger') ? '#FFF9F9' : '#FFFBEB' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                <RobotOutlined style={{ color: '#0A84FF' }} />
-                <b style={{ fontSize: 13 }}>AI 体检</b>
-                <Tag color={healthIssues.some(i => i.level === 'danger') ? 'red' : 'orange'}>{healthIssues.length} 项待关注</Tag>
-                <span style={{ fontSize: 11.5, color: '#94A3B8', marginLeft: 4 }}>规则自动检查：BOM 完整性 · 目标达成 · 快照异动 · 同类报价</span>
-                <Button size="small" style={{ marginLeft: 'auto' }} icon={<RobotOutlined />} loading={healthAiLoading} onClick={runHealthSummary}>AI 小结</Button>
-              </div>
-              {healthAiSummary && (
-                <div style={{ marginBottom: 8, padding: '8px 12px', background: '#F0F7FF', border: '1px solid #BFDBFE', borderRadius: 8, fontSize: 12.5, color: '#1E40AF', lineHeight: 1.6 }}>
-                  <RobotOutlined style={{ marginRight: 6 }} />{healthAiSummary}
-                </div>
-              )}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                {healthIssues.map((i, idx) => (
-                  <div key={idx} onClick={() => i.actionTab && selectProjectTab(i.actionTab)}
-                    title={i.actionTab ? '点击定位' : ''}
-                    style={{ border: i.level === 'danger' ? '1px solid #FECACA' : i.level === 'warn' ? '1px solid #FDE68A' : '1px solid #BFDBFE', background: i.level === 'danger' ? '#FFF5F5' : i.level === 'warn' ? '#FFFBEB' : '#F0F7FF', borderRadius: 8, padding: '6px 10px', cursor: i.actionTab ? 'pointer' : 'default', fontSize: 12.5, maxWidth: 380, transition: 'box-shadow 0.15s' }}
-                    onMouseEnter={e => { e.currentTarget.style.boxShadow = '0 2px 8px rgba(0,0,0,0.08)'; }}
-                    onMouseLeave={e => { e.currentTarget.style.boxShadow = 'none'; }}>
-                    <b style={{ color: i.level === 'danger' ? '#DC2626' : i.level === 'warn' ? '#B45309' : '#1E40AF', fontSize: 12.5 }}>{i.title}</b>
-                    <div style={{ color: '#6B7280', fontSize: 11.5, marginTop: 2, lineHeight: 1.5 }}>{i.detail}</div>
-                  </div>
-                ))}
-              </div>
+          {projectRefreshPending && <Alert type="info" showIcon message="项目数据有更新，当前编辑已保留" description="请先完成或取消当前编辑，再重新读取；未保存内容不会被自动覆盖。" action={<Button size="small" onClick={()=>void refreshSelectedProject()}>重新读取</Button>} />}
+          <div className="project-context-header" ref={contextHeaderRef}><div className="project-sticky-header">
+            <div className="project-detail-title"><span className="eyebrow">当前项目</span><h1>{selectedProject?.code} {selectedProject?.name}</h1><span className="project-detail-spec">{[selectedProject?.category || '未分类', ...((selectedProject?.category || '未分类') === '显示器' ? [selectedProject?.screen_size, selectedProject?.resolution, selectedProject?.refresh_rate, selectedProject?.panel_type] : []), selectedProject?.category_specs, selectedProject?.specs].filter(value => String(value || '').trim()).join(' · ')}</span></div>
+            <div className="project-detail-actions">
+              <QuoteImportReviewButton key={`${selectedPid}:${selectedSkuId || 0}`} compact listenForAiRequests returnTab={activeTab==='tender'?'tender':'bom'} projectId={selectedPid} initialSku={activeTab!=='tender' && selectedSku?{skuId:selectedSku.id,code:selectedSku.sku_code,name:selectedSku.sku_name || selectedSku.sku_code}:undefined} onImported={refreshProject} />
+              {activeTab!=='tender' && <Button onClick={() => selectProjectTab('tender')}>供应商比价</Button>}
+              <Button aria-label="AI 协助" icon={<RobotOutlined />} onClick={openProjectAI}>AI 协助</Button>
+              <Dropdown trigger={['click']} menu={{ items:[
+                {key:'file-compare',label:'原表比价／估价'}, {key:'odm',label:'整机供应商'}, {key:'cost-history',label:'成本历史'}, {key:'reports',label:'成本报告'}, {key:'negotiation-package',label:'生成谈价 Excel／PPT'}, {key:'classification-export',label:'导出当前配置分类表'}, {key:'reviews',label:'阶段评审'}, {key:'project-records',label:'项目记录与阶段冻结'},
+                {type:'divider'}, {key:'edit',label:'编辑项目'},
+              ], onClick:({key}) => { if(key==='file-compare'){openQuoteFileWorkspace({projectId:selectedPid});}else if(key==='edit'){openProjectEditor(selectedProject);}else if(key==='reports'){setReportOpen(true);}else if(key==='negotiation-package'){setPackageRequest(prior=>({id:(prior?.id || 0)+1,projectId:selectedPid!,purpose:'negotiation'}));}else if(key==='classification-export'){void exportClassification();}else selectProjectTab(key); } }}><Button>更多项目操作</Button></Dropdown>
             </div>
-          )}
-          <Row className="project-legacy-summary" gutter={14} style={{ marginBottom: 14 }}>
-            <Col span={5}><Card size="small"><Statistic title="BOM总成本" value={bomComplete ? bomTotal : '待补证据'} precision={2} prefix={bomComplete ? '¥' : undefined} valueStyle={{ color: '#CF0A2C' }} /></Card></Col>
-            <Col span={5}><Card size="small"><Statistic title="标准成本" value={bomComplete ? wholeMachineCost : '待补证据'} precision={2} prefix={bomComplete ? '¥' : undefined} valueStyle={{ color: '#2563EB' }} /></Card></Col>
-            <Col span={4}><Card size="small"><Statistic title="平台费率" value={`${selectedProject?.platform_fee_rate || 0}%`} valueStyle={{ fontSize: 18 }} /></Card></Col>
-            <Col span={10}>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {Object.entries(moduleSummary).map(([name, cost]) => (
-                  <Tag key={name} color="blue" style={{ fontSize: 12, padding: '4px 10px' }}>{name}: ¥{cost.toFixed(2)}</Tag>
-                ))}
-              </div>
-            </Col>
-          </Row>
-          <div className="project-workspace-nav" aria-label="项目工作区">
-            <Tabs
-              activeKey={workspace}
-              onChange={key => selectProjectWorkspace(key as ProjectWorkspace)}
-              items={Object.entries(PROJECT_WORKSPACE_LABELS).map(([key, label]) => ({ key, label }))}
-            />
-            {PROJECT_WORKSPACE_VIEWS[workspace].length > 1 && (
-              <Segmented
-                aria-label="工作区视图"
-                value={activeTab}
-                onChange={value => selectProjectTab(String(value))}
-                options={PROJECT_WORKSPACE_VIEWS[workspace].map(view => ({ label: view.label, value: view.key }))}
-              />
-            )}
           </div>
+          <CostPackageButton key={selectedPid} hideTrigger request={packageRequest} skuId={selectedSkuId || undefined} project={selectedProject} boms={boms} targets={targets} measures={measures} reviews={reviews} snapshots={costSnapshots} /><div className={`project-current-baseline${activeTab==='bom'?' has-config-table':''}`} aria-label="当前配置与报价基准"><Select aria-label="当前项目配置" value={selectedSkuId || 0} options={[{value:0,label:`基础配置 · ${selectedProject?.base_config || '当前 BOM'}`},...skus.map(s=>({value:s.id,label:`SKU · ${s.sku_code}${s.bom_state==='planned'?' · 待录入':''}`}))]} onChange={selectConfiguration} /><span>整机核算 <strong>{readingWholeCost.total==null?selectedSku?.bom_state==='planned' || !comparisonBoms.length?'待录入':'待核对':`¥${platformMoney(readingWholeCost.total)}`}</strong><small>BOM {formatQuoteMoney(readingCost)} · 平台 {readingWholeCost.fee==null?'待录入':`¥${platformMoney(readingWholeCost.fee)}`}（{selectedProject?.platform_fee_rate ?? 0}%）</small></span>{(selectedSku?.target_cost!=null || !selectedSku && selectedProject?.financial_target_cost>0) && <span>目标 <strong>¥{platformMoney(selectedSku?selectedSku.target_cost:selectedProject.financial_target_cost)}</strong></span>}<span>当前招标价 <strong>{currentFormal?formatQuoteMoney(currentFormal.price,currentFormal.currency):awardedConfigMatches?formatQuoteMoney(awardBinding.finalQuote,awardBinding.currency):'尚未导入'}</strong><small>{currentFormal?`${currentFormal.supplier} · ${currentFormal.date} · ${bidPriceBasisLabel(currentFormal.priceBasis)}`:awardedConfigMatches?`${awardBinding.supplierName} · ${awardBinding.quoteDate || '日期待补'} · 原已确认记录`:'导入时选择招标报价即可更新'}</small></span>{currentFormal && <QuoteImportHistoryButton projectId={selectedPid} batchId={currentFormal.batchId} skuId={selectedSku?.id} sourceConfig={currentFormal.config} />}</div></div>
+          {selectedProject && activeTab==='bom' && <ProjectOverviewPanel key={`overview:${selectedPid}`} configurationBasis={configurationBasis} onOpen={tab=>{if(tab==='analysis' && !boms.length)document.querySelector<HTMLInputElement>('.project-detail-actions input[type=file]')?.click();else selectProjectTab(tab);}} compact project={selectedProject} boms={boms} targets={targets} measures={measures} reviews={reviews} snapshots={costSnapshots} suppliers={projectSuppliers} referenceProject={selectedReferenceProject} referenceBoms={refProjBoms} />}
+          {(activeTab==='bom' || activeTab==='sku') && <ProjectSkuOverview key={`skus:${selectedPid}`} project={selectedProject} selectedSkuId={selectedSkuId} onAdd={()=>{setSkuEdit(null);skuForm.resetFields();setSkuModal(true);}} platformFeeRate={selectedProject?.platform_fee_rate} projectId={selectedPid} skus={skus} boms={boms} diffs={skuDiffsMap} loading={skuRead.busy || bomRead.busy || skuLoadedPid!==selectedPid || bomRead.pid!==selectedPid} error={skuRead.error || bomRead.error} costFor={calcSku} onOpen={id=>{if(selectConfiguration(id)!==false)setActiveTab('bom');}} onRefresh={async()=>{await Promise.all([loadSkus(selectedPid),loadBOM(selectedPid)]);}} />}
+          <div className="project-workspace-nav" aria-label="项目工作区">
+            <Tabs activeKey={workspace} onChange={selectProjectTab} items={PROJECT_WORKSPACES} />
+          </div>
+          {workspace === 'bom' && <nav className="project-quote-actions" aria-label="报价与 BOM 操作">
+            <Button type={activeTab === 'analysis' ? 'primary' : 'default'} onClick={() => selectProjectTab('analysis')}>报价与成本</Button>
+            <Button type={activeTab === 'sku' ? 'primary' : 'default'} onClick={() => selectProjectTab('sku')}>配置差异{skus.length > 0 ? ` · ${skus.length}` : ''}</Button>
+          </nav>}
+          {PROJECT_TOOL_LABELS[activeTab] && <div className="project-tool-heading"><Button type="text" onClick={() => setActiveTab('bom')}>← 返回 BOM</Button><h2>{PROJECT_TOOL_LABELS[activeTab]}</h2></div>}
+          {activeTab==='bom' && pendingModules>0 && <Button size="small" onClick={()=>void exportClassification()}>导出无价格分类表 · {pendingModules} 行待研发</Button>}
+          {activeTab==='bom' && !legacyBaseOpen && configurationEditor}
           <Tabs activeKey={activeTab} onChange={selectProjectTab} tabBarStyle={{ display: 'none' }} items={[
             {
-              key: 'overview', label: <span><BarChartOutlined /> 项目总览</span>, children: <ProjectOverviewPanel project={selectedProject} boms={boms} targets={targets} measures={measures} reviews={reviews} snapshots={costSnapshots} suppliers={projectSuppliers} referenceProject={selectedReferenceProject} referenceBoms={refProjBoms} />,
+              key: 'project-records', label: <span><BarChartOutlined /> 项目总览</span>, children: <><Button size="small" onClick={()=>setPackageRequest(prior=>({id:(prior?.id || 0)+1,projectId:selectedPid!,purpose:'review'}))}>生成成本包</Button><ProjectSkuOverview key={`overview-skus:${selectedPid}`} project={selectedProject} selectedSkuId={selectedSkuId} onAdd={()=>{setSkuEdit(null);skuForm.resetFields();setSkuModal(true);}} platformFeeRate={selectedProject?.platform_fee_rate} projectId={selectedPid} skus={skus} boms={boms} diffs={skuDiffsMap} loading={skuRead.busy || bomRead.busy || skuLoadedPid!==selectedPid || bomRead.pid!==selectedPid} error={skuRead.error || bomRead.error} costFor={calcSku} onOpen={id=>{if(selectConfiguration(id)!==false)setActiveTab('bom');}} onRefresh={async()=>{await Promise.all([loadSkus(selectedPid),loadBOM(selectedPid)]);}} /><ProjectOverviewPanel key={selectedPid} project={selectedProject} boms={boms} targets={targets} measures={measures} reviews={reviews} snapshots={costSnapshots} suppliers={projectSuppliers} referenceProject={selectedReferenceProject} referenceBoms={refProjBoms} /></>,
             },
             {
-              key: 'tender', label: <span><AimOutlined /> 招标工作台</span>, children: <TenderWorkspace projectId={selectedPid!} project={selectedProject} />,
+              key: 'tender', label: <span><AimOutlined /> 招标工作台</span>, children: <TenderWorkspace key={selectedPid} showImport={false} onChanged={refreshProject} projectId={selectedPid!} project={selectedProject} isActive={pageActive && activeTab==='tender'} requestedTermsBatchId={pendingTermsBatch?.projectId===selectedPid?pendingTermsBatch.batchId:undefined} onTermsRequestHandled={()=>setPendingTermsBatch(null)} />,
             },
             {
               key: 'bom', label: <span><InboxOutlined /> BOM清单 ({boms.length}件)</span>, children: (
-                <div className="bom-tab-layout">
+                !selectedSku && <details className="project-base-advanced" open={legacyBaseOpen} onToggle={event=>{const opened=event.currentTarget.open;if(opened && (window as any).__costhub_sku_editor_state?.dirty){event.currentTarget.open=false;message.info('请先保存或撤销当前 BOM 编辑，再使用高级工具');return;}setLegacyBaseOpen(opened);}}><summary>基础 BOM 高级工具 · 器件库、参照与自定义列</summary>{legacyBaseOpen && <div className="bom-tab-layout">
                   <div className="bom-workspace-main">
-                  <div className="bom-command-bar" style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                    <Space>
-                      <Button type="primary" size="small" icon={<PlusOutlined />} onClick={async () => { setAllParts(await getParts('', '', '')); setBomEdit(null); setPreviewModItems([]); bomForm.resetFields(); bomForm.setFieldsValue({ _addMode: 'module', quantity: 1, _quantity: 1, _cost: 0 }); setBomModal(true); }}>添加器件</Button>
-                      <Upload beforeUpload={handleImportFile} showUploadList={false} accept=".xlsx,.xls"><Button size="small" icon={<UploadOutlined />}>导入</Button></Upload><Button size="small" icon={<DownloadOutlined />} onClick={downloadProjectBomTemplate}>模板</Button>
-                      <Button size="small" icon={<DownloadOutlined />} onClick={() => { const data = boms.map(b => ({ 模块: b.module_name, 大类: b.main_category, 子类: b.sub_category, 器件名称: b.part_name, 型号: b.part_model, 单价: b.part_cost, 数量: b.quantity, 小计: bomExtendedCostStrict(b), ...(() => { try { const d = JSON.parse(b.custom_data || '{}'); return Object.fromEntries(bomCustomColumns.map((column: any) => [column.title, d[column.field_key] ?? ''])); } catch { return {}; } })(), 备注: b.remark })); const ws = XLSX.utils.json_to_sheet(data); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'BOM'); XLSX.writeFile(wb, `BOM_${projects.find(p => p.id === selectedPid)?.code || 'export'}.xlsx`); message.success('已导出'); }}>导出</Button>
-                      <Input size="small" allowClear value={bomSearch} onChange={e => setBomSearch(e.target.value)} placeholder="搜索器件 / 型号 / 规格" style={{ width: 210 }} />
-                      <Segmented size="small" value={bomTableMode} onChange={v => { const mode = v as 'module' | 'flat'; setBomTableMode(mode); if (mode !== 'flat') setBomFullscreen(false); }} options={[{ label: '模块分组', value: 'module' }, { label: '全量表格', value: 'flat' }]} />
-                      {bomTableMode === 'flat' && <Tooltip title={bomFullscreen ? '退出 BOM 全屏（Esc）' : '将 BOM 表格铺满窗口（Esc 退出）'}><Button size="small" icon={bomFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />} onClick={() => setBomFullscreen(value => !value)}>{bomFullscreen ? '退出全屏' : '全屏'}</Button></Tooltip>}
-                      <Button size="small" icon={<BulbOutlined />} onClick={() => setNegotiationOpen(true)}>议价机会</Button>
-                      {bomTableMode === 'flat' && <Tooltip title="复制选中的 BOM 行为制表符文本，可直接粘贴到 Excel"><Button size="small" icon={<CopyOutlined />} onClick={copySelectedBomRows}>复制选中</Button></Tooltip>}
-                      {bomTableMode === 'flat' && <Button size="small" icon={<PlusOutlined />} onClick={() => setCustomColumnModal(true)}>添加列</Button>}
-                      <Tooltip title="BOM回收站"><Button size="small" type="text" className="bom-recycle-trigger" icon={<DeleteOutlined />} onClick={openRecycle} aria-label="BOM回收站" /></Tooltip>
+                  <div className="bom-command-bar">
+                    <Space wrap>
+                      <Input size="small" allowClear value={bomSearch} onChange={e => setBomSearch(e.target.value)} placeholder="搜索器件 / 型号 / 规格" aria-label="搜索项目 BOM" style={{width:210,maxWidth:'100%'}} />
+                      <Select size="small" allowClear aria-label="BOM 品类筛选" placeholder="全部品类" value={domainFocus || undefined} onChange={value=>setDomainFocus(value || null)} options={[...new Set(boms.map(row=>row.main_category || '其他'))].map(value=>({value,label:value}))} style={{width:120}} />
+                      <Segmented size="small" value={bomTableMode} onChange={v=>{const mode=v as 'module' | 'flat';setBomTableMode(mode);if(mode!=='flat')setBomFullscreen(false);}} options={[{label:'模块分组',value:'module'},{label:'全量表格',value:'flat'}]} />
+                      {bomTableMode==='flat' && <Button size="small" icon={bomFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />} onClick={()=>setBomFullscreen(value=>!value)}>{bomFullscreen ? '退出全屏' : '全屏'}</Button>}
+                      <Button size="small" icon={<PlusOutlined />} onClick={async () => { setAllParts(await getParts('', '', '')); setBomEdit(null); setPreviewModItems([]); bomForm.resetFields(); bomForm.setFieldsValue({ _addMode: 'module', quantity: 1, _quantity: 1, _cost: 0 }); setBomModal(true); }}>添加器件</Button>
+                      <Dropdown trigger={['click']} menu={{items:[
+                        {key:'export',label:'导出当前 BOM',onClick:exportProjectBOM},
+                        {key:'copy',label:'复制选中行到 Excel',disabled:!bomSelKeys.length,onClick:()=>void copySelectedBomRows()},
+                        {key:'column',label:'添加自定义列',onClick:()=>setCustomColumnModal(true)},
+                        {key:'reference',label:'参照价差线索',onClick:()=>setNegotiationOpen(true)},
+                        {key:'recycle',label:'BOM 回收站',onClick:()=>void openRecycle()},
+                        {type:'divider'},
+                        {key:'template',label:'下载旧格式 BOM 模板',onClick:downloadProjectBomTemplate},
+                        {key:'import',label:<Upload beforeUpload={handleImportFile} showUploadList={false} accept=".xlsx,.xls"><span>旧格式 BOM 导入</span></Upload>},
+                      ]}}><Button size="small">更多 BOM 操作</Button></Dropdown>
                     </Space>
                     {bomSelKeys.length > 0 && (
                       <Space>
                         <Tag color="blue">{bomSelKeys.length} 项选中</Tag>
-                        <Tag color="red">合计: {selectedBomCost.missing.length ? '待补证据' : `¥${selectedBomCost.total.toFixed(2)}`}</Tag>
-                        <Popconfirm title={`删除选中 ${bomSelKeys.length} 项？`} onConfirm={async () => { for (const id of bomSelKeys) await deleteBOMItem(Number(id), false); await recordProjectCostSnapshot(selectedPid!, 'parts_deleted', `批量删除 ${bomSelKeys.length} 个BOM项`); setBomSelKeys([]); loadBOM(selectedPid!); loadCostSnapshots(selectedPid!); scheduleAutoCompare(); message.success('已删除'); }}>
+                        <Tag color="red">合计: {selectedBomCost.missing.length ? '待补证据' : `¥${formatMoney(selectedBomCost.total)}`}</Tag>
+                        <Popconfirm title={`删除选中 ${bomSelKeys.length} 项？`} onConfirm={async () => { for (const id of bomSelKeys) await deleteBOMItem(Number(id), false); await recordProjectCostSnapshot(selectedPid!, 'parts_deleted', `批量删除 ${bomSelKeys.length} 个BOM项`); window.dispatchEvent(new CustomEvent('costhub-project-summary-updated',{detail:{projectId:selectedPid!}})); setBomSelKeys([]); loadBOM(selectedPid!); loadCostSnapshots(selectedPid!); scheduleAutoCompare(); message.success('已删除'); }}>
                           <Button size="small" danger icon={<DeleteOutlined />}>批量删除</Button>
                         </Popconfirm>
                         {bomTableMode === 'flat' && <Button size="small" icon={<CopyOutlined />} onClick={duplicateSelectedBomRows}>复制行</Button>}
@@ -1798,7 +1647,7 @@ export default function Projects() {
                         onChange={v => loadRefProj(v || null)}
                         options={projects.filter((p: any) => p.id !== selectedPid).map((p: any) => ({ label: `[${p.code}] ${p.name}${p.project_type === '已完成' ? ' · 已完成' : ''}`, value: p.id }))}
                       />
-                      {selectedReferenceProject && <div className="bom-reference-overview"><span>{selectedReferenceProject.code || selectedReferenceProject.name}</span><b>{referenceCostState.missing.length ? '待补证据' : `¥${referenceBomTotal.toFixed(2)}`}</b><em className={referenceDelta !== null && referenceDelta > 0 ? 'is-over' : referenceDelta !== null && referenceDelta < 0 ? 'is-under' : ''}>{referenceDelta === null ? '待补证据' : `${referenceDelta > 0 ? '+' : ''}¥${referenceDelta.toFixed(2)}`}</em></div>}
+                      {selectedReferenceProject && <div className="bom-reference-overview"><span>{selectedReferenceProject.code || selectedReferenceProject.name}</span><b>{referenceCostState.missing.length ? '待补证据' : `¥${formatMoney(referenceBomTotal)}`}</b><em className={referenceDelta !== null && referenceDelta > 0 ? 'is-over' : referenceDelta !== null && referenceDelta < 0 ? 'is-under' : ''}>{referenceDelta === null ? '待补证据' : `${referenceDelta > 0 ? '+' : ''}¥${formatMoney(referenceDelta)}`}</em></div>}
                     </div>
                   </div>
                   {bomTableMode === 'module' && sortedModNames.length > 0 && <nav className="bom-module-navigation" aria-label="模块快速定位">
@@ -1941,11 +1790,11 @@ export default function Projects() {
                   })}
                   {boms.length === 0 && <div style={{ textAlign: 'center', padding: 40, color: '#999' }}>暂无BOM数据</div>}
                   </div>
-                </div>
+                </div>}</details>
               ),
             },
             {
-              key: 'analysis', label: <span><DollarOutlined /> 报价审核</span>, children: <CostPlanningWorkspace projectId={selectedPid!} project={selectedProject} projects={projects} onTargetsChanged={() => loadTargets(selectedPid!)} onProjectChanged={loadProjects} />,
+              key: 'analysis', label: <span><DollarOutlined /> 报价审核</span>, children: <CostPlanningWorkspace key={selectedPid} showImport={false} showFollowUp={false} projectId={selectedPid!} project={selectedProject} projects={projects} onTargetsChanged={() => loadTargets(selectedPid!)} onProjectChanged={refreshProject} />,
             },
             {
               key: 'cost-history', label: <span><LineChartOutlined /> 整机成本历史 ({costSnapshots.length})</span>, children: (() => {
@@ -2063,10 +1912,10 @@ export default function Projects() {
                                           <div><b>快照2:</b> {snap2.created_at}</div>
                                           <div style={{ marginTop: 8 }}>
                                             <b>整体变化:</b>
-                                            <div>BOM成本: ¥{Number(snap2.bom_cost || 0).toFixed(2)} → ¥{Number(snap1.bom_cost || 0).toFixed(2)}
+                                            <div>BOM成本: ¥{formatMoney(Number(snap2.bom_cost || 0))} → ¥{formatMoney(Number(snap1.bom_cost || 0))}
                                               <span style={{ color: (Number(snap1.bom_cost || 0) - Number(snap2.bom_cost || 0)) > 0 ? '#EF4444' : '#10B981', marginLeft: 8 }}>
                                                 {(Number(snap1.bom_cost || 0) - Number(snap2.bom_cost || 0)) > 0 ? '+' : ''}
-                                                ¥{(Number(snap1.bom_cost || 0) - Number(snap2.bom_cost || 0)).toFixed(2)}
+                                                ¥{formatMoney((Number(snap1.bom_cost || 0) - Number(snap2.bom_cost || 0)))}
                                               </span>
                                             </div>
                                           </div>
@@ -2082,7 +1931,7 @@ export default function Projects() {
                                                 {changes.filter(c => c.type === 'added').map((c, i) => (
                                                   <div key={i} style={{ padding: '8px', background: '#F0FDF4', borderLeft: '3px solid #10B981', marginBottom: 6, fontSize: 12 }}>
                                                     <div><b>{c.name}</b> ({c.model}) - {c.module}</div>
-                                                    <div>单价: ¥{c.cost1.toFixed(2)} × 数量: {c.qty1} = <b>¥{c.total1.toFixed(2)}</b></div>
+                                                    <div>单价: ¥{formatMoney(c.cost1)} × 数量: {c.qty1} = <b>¥{formatMoney(c.total1)}</b></div>
                                                   </div>
                                                 ))}
                                               </div>
@@ -2094,7 +1943,7 @@ export default function Projects() {
                                                 {changes.filter(c => c.type === 'removed').map((c, i) => (
                                                   <div key={i} style={{ padding: '8px', background: '#FEF2F2', borderLeft: '3px solid #EF4444', marginBottom: 6, fontSize: 12 }}>
                                                     <div><b>{c.name}</b> ({c.model}) - {c.module}</div>
-                                                    <div>单价: ¥{c.cost2.toFixed(2)} × 数量: {c.qty2} = <b>¥{c.total2.toFixed(2)}</b></div>
+                                                    <div>单价: ¥{formatMoney(c.cost2)} × 数量: {c.qty2} = <b>¥{formatMoney(c.total2)}</b></div>
                                                   </div>
                                                 ))}
                                               </div>
@@ -2108,9 +1957,9 @@ export default function Projects() {
                                                     <div><b>{c.name}</b> ({c.model}) - {c.module}</div>
                                                     {Math.abs(c.costDiff) > 0.0001 && (
                                                       <div>
-                                                        单价: ¥{c.cost2.toFixed(2)} → ¥{c.cost1.toFixed(2)}
+                                                        单价: ¥{formatMoney(c.cost2)} → ¥{formatMoney(c.cost1)}
                                                         <span style={{ color: c.costDiff > 0 ? '#EF4444' : '#10B981', marginLeft: 8 }}>
-                                                          ({c.costDiff > 0 ? '+' : ''}¥{c.costDiff.toFixed(2)})
+                                                          ({c.costDiff > 0 ? '+' : ''}¥{formatMoney(c.costDiff)})
                                                         </span>
                                                       </div>
                                                     )}
@@ -2123,9 +1972,9 @@ export default function Projects() {
                                                       </div>
                                                     )}
                                                     <div>
-                                                      小计: ¥{c.total2.toFixed(2)} → ¥{c.total1.toFixed(2)}
+                                                      小计: ¥{formatMoney(c.total2)} → ¥{formatMoney(c.total1)}
                                                       <span style={{ color: c.totalDiff > 0 ? '#EF4444' : '#10B981', marginLeft: 8, fontWeight: 'bold' }}>
-                                                        ({c.totalDiff > 0 ? '+' : ''}¥{c.totalDiff.toFixed(2)})
+                                                        ({c.totalDiff > 0 ? '+' : ''}¥{formatMoney(c.totalDiff)})
                                                       </span>
                                                     </div>
                                                   </div>
@@ -2154,11 +2003,11 @@ export default function Projects() {
                                         if (!model) throw new Error('未配置本地模型');
                                         const lines: string[] = [];
                                         [...changes].sort((a: any, b: any) => Math.abs(b.totalDiff ?? b.total1 ?? -(b.total2 || 0)) - Math.abs(a.totalDiff ?? a.total1 ?? -(a.total2 || 0))).slice(0, 8).forEach((c: any) => {
-                                          if (c.type === 'added') lines.push(`新增 ${c.name}(${c.model}) ${c.module}：¥${c.cost1}×${c.qty1}=¥${c.total1.toFixed(2)}`);
-                                          else if (c.type === 'removed') lines.push(`删除 ${c.name}(${c.model}) ${c.module}：减少 ¥${c.total2.toFixed(2)}`);
-                                          else lines.push(`变化 ${c.name}(${c.model}) ${c.module}：小计 ¥${c.total2.toFixed(2)}→¥${c.total1.toFixed(2)}（${c.totalDiff > 0 ? '+' : ''}¥${c.totalDiff.toFixed(2)}）`);
+                                          if (c.type === 'added') lines.push(`新增 ${c.name}(${c.model}) ${c.module}：¥${c.cost1}×${c.qty1}=¥${formatMoney(c.total1)}`);
+                                          else if (c.type === 'removed') lines.push(`删除 ${c.name}(${c.model}) ${c.module}：减少 ¥${formatMoney(c.total2)}`);
+                                          else lines.push(`变化 ${c.name}(${c.model}) ${c.module}：小计 ¥${formatMoney(c.total2)}→¥${formatMoney(c.total1)}（${c.totalDiff > 0 ? '+' : ''}¥${formatMoney(c.totalDiff)}）`);
                                         });
-                                        const userPrompt = `项目 ${selectedProject?.code || ''} 成本快照对比（${snap2.created_at} → ${snap1.created_at}）：BOM ¥${Number(snap2.bom_cost || 0).toFixed(2)} → ¥${Number(snap1.bom_cost || 0).toFixed(2)}\n主要变化清单：\n${lines.join('\n')}`;
+                                        const userPrompt = `项目 ${selectedProject?.code || ''} 成本快照对比（${snap2.created_at} → ${snap1.created_at}）：BOM ¥${formatMoney(Number(snap2.bom_cost || 0))} → ¥${formatMoney(Number(snap1.bom_cost || 0))}\n主要变化清单：\n${lines.join('\n')}`;
                                         let full = '';
                                         await new Promise<void>((resolve, reject) => {
                                           startOllamaStream(url, model,
@@ -2189,8 +2038,8 @@ export default function Projects() {
                                     let compareText = '快照对比:\n\n';
                                     selectedSnaps.forEach((snap, idx) => {
                                       compareText += `【${idx + 1}】${snap.created_at || ''}\n`;
-                                      compareText += `  BOM: ¥${Number(snap.bom_cost || 0).toFixed(2)}\n`;
-                                      compareText += `  整机: ¥${Number(snap.total_cost || 0).toFixed(2)}\n`;
+                                      compareText += `  BOM: ¥${formatMoney(Number(snap.bom_cost || 0))}\n`;
+                                      compareText += `  整机: ¥${formatMoney(Number(snap.total_cost || 0))}\n`;
                                       compareText += `  平台费率: ${snap.platform_fee_rate || 0}%（利润率 ${snap.profit_rate || 0}% 仅作历史兼容记录）\n`;
                                       compareText += `  模块/器件: ${snap.module_count || 0} / ${snap.item_count || 0}\n\n`;
                                     });
@@ -2221,7 +2070,7 @@ export default function Projects() {
                             </Popconfirm>
                           </>
                         )}
-                        <Button size="small" onClick={async () => { await recordProjectCostSnapshot(selectedPid!, 'manual_snapshot', '手动记录当前整机成本'); await loadCostSnapshots(selectedPid!); message.success('已生成当前快照'); }}>生成当前快照</Button>
+                        <Button size="small" onClick={async () => { await recordProjectCostSnapshot(selectedPid!, 'manual_snapshot', '手动记录当前整机成本'); window.dispatchEvent(new CustomEvent('costhub-project-summary-updated',{detail:{projectId:selectedPid}})); await loadCostSnapshots(selectedPid!); message.success('已生成当前快照'); }}>生成当前快照</Button>
                       </Space>
                     </div>
                     {costSnapshots.length > 0 ? (
@@ -2290,19 +2139,19 @@ export default function Projects() {
                                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10 }}>
                                     <div>
                                       <div style={{ fontSize: 11, color: '#64748B' }}>BOM总成本</div>
-                                      <div style={{ fontWeight: 700, color: '#CF0A2C' }}>¥{Number(snap.bom_cost || 0).toFixed(2)}</div>
+                                      <div style={{ fontWeight: 700, color: '#CF0A2C' }}>¥{formatMoney(Number(snap.bom_cost || 0))}</div>
                                       {prevSnap && bomDiff !== 0 && (
                                         <div style={{ fontSize: 10, color: bomDiff > 0 ? '#EF4444' : '#10B981', marginTop: 2 }}>
-                                          {bomDiff > 0 ? '+' : ''}¥{bomDiff.toFixed(2)}
+                                          {bomDiff > 0 ? '+' : ''}¥{formatMoney(bomDiff)}
                                         </div>
                                       )}
                                     </div>
                                     <div>
                                       <div style={{ fontSize: 11, color: '#64748B' }}>整机成本</div>
-                                      <div style={{ fontWeight: 700, color: '#2563EB' }}>¥{Number(snap.total_cost || 0).toFixed(2)}</div>
+                                      <div style={{ fontWeight: 700, color: '#2563EB' }}>¥{formatMoney(Number(snap.total_cost || 0))}</div>
                                       {prevSnap && totalDiff !== 0 && (
                                         <div style={{ fontSize: 10, color: totalDiff > 0 ? '#EF4444' : '#10B981', marginTop: 2 }}>
-                                          {totalDiff > 0 ? '+' : ''}¥{totalDiff.toFixed(2)}
+                                          {totalDiff > 0 ? '+' : ''}¥{formatMoney(totalDiff)}
                                         </div>
                                       )}
                                     </div>
@@ -2356,7 +2205,7 @@ export default function Projects() {
                   <DataTable tableId="proj_reviews" dataSource={reviews} rowKey="id" size="small" pagination={false}
                     columns={[
                       { title: '阶段', dataIndex: 'stage', width: 100 },
-                      { title: '成本(¥)', dataIndex: 'reviewed_cost', width: 110, align: 'right' as const, render: (v: number) => v?.toFixed(2) },
+                      { title: '成本(¥)', dataIndex: 'reviewed_cost', width: 110, align: 'right' as const, render: (v: number) => formatMoney(v) },
                       { title: '测算人', dataIndex: 'reviewer', width: 80 },
                       { title: '时间', dataIndex: 'reviewed_at', width: 150 },
                       { title: '备注', dataIndex: 'remark', ellipsis: true },
@@ -2366,20 +2215,23 @@ export default function Projects() {
               ),
             },
             {
+              key: 'competitor', label: '竞品对标', children: <div className="project-competitor-workspace"><div className="project-section-intro"><h2>和竞品相比，成本花在了哪里</h2><p>选择已有竞品，核对拆机事实、报价依据和估算区间。</p></div><CostWallPanel key={selectedPid} projectId={selectedPid!} project={selectedProject} boms={comparisonBoms} skuId={selectedSku?.id} skuCode={selectedSku?.sku_code} isActive={pageActive && activeTab === 'competitor'} /></div>,
+            },
+            {
               key: 'measures', label: <span><AimOutlined /> 降本措施</span>, children: (
                 <div>
-                  <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => { setEditing(null); form.resetFields(); setMeasureModal(true); }} style={{ marginBottom: 12 }}>添加措施</Button>
+                  <Button type="primary" size="small" aria-label="新增谈价跟进" icon={<PlusOutlined />} onClick={() => { setEditing({ project_id:selectedPid }); setMeasureModal(true); }} style={{ marginBottom: 12 }}>新增谈价跟进</Button>
                   <DataTable tableId="proj_measures" dataSource={measures} rowKey="id" size="small" pagination={false}
                     columns={[
                       { title: '领域', dataIndex: 'main_category', width: 80, render: (v: string) => <Tag color={getCategoryColor(v)}>{v}</Tag> },
-                      { title: '措施', dataIndex: 'measure' },
-                      { title: '预计节省', dataIndex: 'forecast_saving', width: 90, align: 'right' as const, render: (v: number) => v ? `¥${Number(v).toFixed(2)}` : '—' },
-                      { title: '已实现', dataIndex: 'realized_saving', width: 90, align: 'right' as const, render: (v: number) => v ? `¥${Number(v).toFixed(2)}` : '—' },
+                      { title: '跟进事项', dataIndex: 'measure', width: 240, ellipsis: true },
+                      { title: '单位价差 / 原预计金额', dataIndex: 'forecast_saving', width: 135, align: 'right' as const, render: (v: number) => v ? `¥${Number(v).toFixed(6)}` : '—' },
+                      { title: '成果阶段 / 实际采购收益', width: 180, render: (_:unknown,r:any) => { const detail=savingDetail(r.saving_detail_json);return detail ? <div>{SAVING_PHASES[detail.phase]}<div>{savingAmounts(detail).actual == null ? '实际采购未确认' : `¥${formatMoney(savingAmounts(detail).actual!)}`}</div></div> : `原已确认 ¥${formatMoney(Number(r.realized_saving || 0))}（口径待核对）`; } },
                       { title: '状态', dataIndex: 'status', width: 80, render: (v: string) => <Tag color={['已完成', '已实现'].includes(v) ? 'green' : v === '执行中' ? 'blue' : 'default'}>{v}</Tag> },
                       { title: '负责人', dataIndex: 'owner', width: 70 }, { title: '截止', dataIndex: 'due_date', width: 100 },
                       { title: '操作', width: 100, render: (_: any, r: any) => (
                         <Space size="small">
-                          <Button type="link" size="small" icon={<EditOutlined />} onClick={() => { setEditing(r); form.setFieldsValue(r); setMeasureModal(true); }} />
+                          <Button type="link" size="small" aria-label="编辑措施" icon={<EditOutlined />} onClick={() => { setEditing(r); setMeasureModal(true); }} />
                           <Popconfirm title="删除？" onConfirm={async () => { await deleteMeasure(r.id); loadMeasures(selectedPid!); }}><Button type="link" size="small" danger>删除</Button></Popconfirm>
                         </Space>
                       )},
@@ -2411,7 +2263,7 @@ export default function Projects() {
                   <DataTable tableId="proj_odm_suppliers" dataSource={projectSuppliers} rowKey="id" size="small" pagination={false}
                     columns={[
                       { title: '供应商', dataIndex: 'supplier_name', render: (v: string) => <><BuildOutlined style={{ marginRight: 4, color: '#0369A1' }} />{v}</> },
-                      { title: '整机报价(¥)', dataIndex: 'quoted_price', width: 110, align: 'right', render: (v: number) => <span style={{ fontFamily: 'monospace' }}>¥{Number(v || 0).toFixed(2)}</span> },
+                      { title: '整机报价(¥)', dataIndex: 'quoted_price', width: 110, align: 'right', render: (v: number) => <span style={{ fontFamily: 'monospace' }}>¥{formatMoney(Number(v || 0))}</span> },
                       { title: '份额', dataIndex: 'share_ratio', width: 80, render: (v: number) => `${v || 0}%` },
                       { title: '状态', dataIndex: 'is_active', width: 80, render: (v: number) => v ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
                       { title: '备注', dataIndex: 'remark', ellipsis: true },
@@ -2427,8 +2279,8 @@ export default function Projects() {
                                   <DataTable tableId="odm_price_hist" dataSource={history} rowKey="id" size="small" pagination={false}
                                     columns={[
                                       { title: '时间', dataIndex: 'changed_at', width: 140, render: (v: string) => v?.slice(0, 16) || '-' },
-                                      { title: '旧报价', dataIndex: 'old_price', width: 90, align: 'right', render: (v: number) => `¥${Number(v || 0).toFixed(2)}` },
-                                      { title: '新报价', dataIndex: 'new_price', width: 90, align: 'right', render: (v: number) => <b>¥{Number(v || 0).toFixed(2)}</b> },
+                                      { title: '旧报价', dataIndex: 'old_price', width: 90, align: 'right', render: (v: number) => `¥${formatMoney(Number(v || 0))}` },
+                                      { title: '新报价', dataIndex: 'new_price', width: 90, align: 'right', render: (v: number) => <b>¥{formatMoney(Number(v || 0))}</b> },
                                       { title: '变动原因', dataIndex: 'change_reason', ellipsis: true },
                                     ]} />
                                 ),
@@ -2449,254 +2301,73 @@ export default function Projects() {
               ),
             },
             {
-              key: 'sku', label: <span><TagOutlined /> SKU 变体 ({skus.length})</span>, children: (() => {
-                const skuChartData = [
-                  { name: `基座 ${projects.find(p => p.id === selectedPid)?.code || ''}`, value: Math.round(bomTotal * 100) / 100 },
-                  ...skus.map(s => ({ name: s.sku_code, value: Math.round(calcSku(s).cost * 100) / 100 })),
-                ];
-                const skuOption = skus.length === 0 ? null : {
-                  tooltip: { ...chartTooltip('axis'), valueFormatter: (v: number) => `¥${Number(v).toFixed(2)}` },
-                  grid: { left: 60, right: 20, top: 24, bottom: 5, containLabel: true },
-                  xAxis: { type: 'category', data: skuChartData.map(d => d.name), axisLabel: { color: chartTextMuted(), fontSize: 11 }, axisTick: { show: false } },
-                  yAxis: { type: 'value', name: '成本(¥)', axisLabel: { color: chartTextMuted(), fontSize: 10.5 }, splitLine: { lineStyle: { color: 'rgba(0,0,0,0.06)' } } },
-                  series: [{
-                    name: '整机成本', type: 'bar', barWidth: '38%',
-                    // 系列级颜色（图例铁律）：基座蓝、SKU 紫
-                    itemStyle: { color: barGradient('#0A84FF'), borderRadius: [6, 6, 0, 0] },
-                    data: skuChartData.map(d => ({
-                      value: d.value,
-                      itemStyle: { color: barGradient(d.name.startsWith('基座') ? '#0A84FF' : '#5E5CE6'), borderRadius: [6, 6, 0, 0] },
-                    })),
-                    label: { show: true, position: 'top', formatter: (p: any) => `¥${Number(p.value).toFixed(2)}`, fontSize: 10, color: chartTextMuted() },
-                  }],
-                };
-                return (
+              key: 'sku', label: <span><TagOutlined /> SKU 变体 ({skus.length})</span>, children: (
                   <div>
                     <div style={{ marginBottom: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                      <Space wrap>
+                      {!selectedSku && <Space wrap>
                         <Button type="primary" size="small" icon={<PlusOutlined />} onClick={() => { setSkuEdit(null); skuForm.resetFields(); setSkuModal(true); }}>添加 SKU</Button>
-                        <Button size="small" icon={<PlusCircleOutlined />} onClick={() => { addPartForm.resetFields(); setAddPartModal(true); }}>＋ 新增差异器件</Button>
-                        <Upload beforeUpload={handleSkuImportFile} showUploadList={false} accept=".xlsx,.xls"><Button size="small" icon={<UploadOutlined />}>导入差异（Excel）</Button></Upload><Button size="small" icon={<DownloadOutlined />} onClick={downloadSkuDiffTemplate}>模板</Button>
-                        {skus.length > 0 && <Button size="small" icon={<EyeOutlined />} onClick={() => setSkuDetail(skus[0])}>查看全量 BOM</Button>}
+                        <QuoteImportReviewButton projectId={selectedPid!} onImported={()=>loadSkus(selectedPid!)} returnTab="sku" listenForAiRequests={false} initialSku={{code:'',name:''}} />
                         <span style={{ fontSize: 11.5, color: '#94A3B8' }}>
-                          点某 SKU 的格子编辑：数量/单价直接改，填「换型号」= 替换（如 8GB→16GB），⊖ 移除（如 outbox→inbox 简包装）；改回基座值自动还原；基座降价自动联动所有 SKU
+                          点击 SKU 代号进入模块与器件管理，或导入完整 BOM 直接生成差异。
                         </span>
-                      </Space>
+                      </Space>}
                     </div>
-                    {skuOption && <div style={{ marginBottom: 10 }}><ReactECharts echarts={echarts} option={skuOption} style={{ height: 180 }} /></div>}
-                    {skus.length > 0 ? (
-                      <div style={{ overflowX: 'auto', border: '1px solid #E8ECF1', borderRadius: 8 }}>
-                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-                          <thead>
-                            <tr style={{ background: '#F8FAFC' }}>
-                              <th style={{ padding: '6px 8px', borderBottom: '1px solid #E8ECF1', textAlign: 'left', whiteSpace: 'nowrap' }}>模块 / 器件</th>
-                              <th style={{ padding: '6px 8px', borderBottom: '1px solid #E8ECF1', textAlign: 'left', whiteSpace: 'nowrap' }}>型号</th>
-                              <th style={{ padding: '6px 8px', borderBottom: '1px solid #E8ECF1', textAlign: 'right', background: '#EEF2FF', whiteSpace: 'nowrap' }}>基座<br /><span style={{ fontWeight: 400 }}>{bomTotalLabel}</span></th>
-                              {skus.map(s => (
-                                <th key={s.id} style={{ padding: '6px 8px', borderBottom: '1px solid #E8ECF1', textAlign: 'right', background: '#FAF5FF', whiteSpace: 'nowrap' }}>
-                                  {s.sku_code}{s.sku_name ? ` ${s.sku_name}` : ''}<br />
-                                  <span style={{ fontWeight: 400 }}>¥{calcSku(s).cost.toFixed(2)}</span>
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {(() => {
-                              // 模块分组渲染：模块头行（含各列模块小计）+ 器件行 + 添加器件行
-                              const tdBase = { padding: '4px 8px', borderBottom: '1px solid #F1F5F9' };
-                              const mods = [...new Set(skuCompareRows.map(r => r.module))];
-                              const rows: any[] = [];
-                              mods.forEach(mod => {
-                                const modRows = skuCompareRows.filter(r => r.module === mod);
-                                const baseSub = modRows.filter(r => !r._isAdd).reduce((s, r) => s + (r.baseCost || 0) * (r.baseQty || 1), 0);
-                                const skuSubs = skus.map(s => {
-                                  const idx = skus.findIndex(x => x.id === s.id);
-                                  return modRows.reduce((sum, r) => {
-                                    const c = r.skus[idx];
-                                    if (c.status === 'none' || c.status === 'removed') return sum;
-                                    return sum + (c.cost ?? 0) * (c.qty ?? 1);
-                                  }, 0);
-                                });
-                                rows.push(
-                                  <tr key={`mod-${mod}`} style={{ background: '#FBFCFE' }}>
-                                    <td colSpan={2} style={{ padding: '5px 8px', borderBottom: '1px solid #F1F5F9', fontWeight: 700, color: '#1E3A6E' }}>📦 {mod}</td>
-                                    <td style={{ padding: '5px 8px', borderBottom: '1px solid #F1F5F9', textAlign: 'right', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>¥{baseSub.toFixed(2)}</td>
-                                    {skuSubs.map((v, i) => (
-                                      <td key={i} style={{ padding: '5px 8px', borderBottom: '1px solid #F1F5F9', textAlign: 'right', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>¥{v.toFixed(2)}</td>
-                                    ))}
-                                  </tr>,
-                                );
-                                modRows.forEach(r => {
-                                  const baseAmt = (r.baseCost ?? 0) * (r.baseQty ?? 1);
-                                  rows.push(
-                                    <tr key={r.key}>
-                                      <td style={tdBase}>
-                                        <span style={{ fontWeight: 500 }}>{r.name}</span>
-                                        {r._isAdd && <Tag color="green" style={{ marginLeft: 6, fontSize: 10 }}>新增</Tag>}
-                                      </td>
-                                      <td style={{ ...tdBase, color: '#64748B' }}>{r.model}</td>
-                                      <td style={{ ...tdBase, textAlign: 'right', color: r._isAdd ? '#CBD5E1' : undefined, fontVariantNumeric: 'tabular-nums' }}>
-                                        {r._isAdd ? '—' : <><div>¥{(r.baseCost || 0).toFixed(2)} × {r.baseQty || 1}</div><div style={{ fontWeight: 600 }}>¥{baseAmt.toFixed(2)}</div></>}
-                                      </td>
-                                      {skus.map(s => {
-                                        const idx = skus.findIndex(x => x.id === s.id);
-                                        const c = r.skus[idx];
-                                        const isEd = editingCell && editingCell.skuId === s.id && editingCell.rowKey === r.key;
-                                        // 编辑态：内联数量/单价输入
-                                        if (isEd) {
-                                          return (
-                                            <td key={s.id} style={{ ...tdBase, textAlign: 'right' }}>
-                                              <span style={{ display: 'inline-flex', gap: 3, alignItems: 'center' }}>
-                                                <InputNumber size="small" autoFocus value={edQty} onChange={v => setEdQty(v ?? 0)} min={0} step={0.000001} style={{ width: 56 }} onPressEnter={saveEdit} />
-                                                <InputNumber size="small" value={edCost} onChange={v => setEdCost(v ?? 0)} min={0} precision={4} style={{ width: 70 }} onPressEnter={saveEdit} />
-                                                {!r._isAdd && (
-                                                  <Input size="small" value={edModel} onChange={e => setEdModel(e.target.value)} placeholder="换型号(可选)" style={{ width: 108 }}
-                                                    title="输入新型号 = 替换型号（如 8GB → 16GB）；留空 = 只改数量/单价" onPressEnter={saveEdit} />
-                                                )}
-                                                <Button size="small" type="link" icon={<CheckOutlined />} onClick={saveEdit} />
-                                                <Button size="small" type="link" icon={<CloseOutlined />} onClick={cancelEdit} />
-                                                {!r._isAdd && (
-                                                  <Button size="small" type="text" danger icon={<MinusCircleOutlined />} title="从该 SKU 移除此器件" onClick={removeCell} />
-                                                )}
-                                              </span>
-                                            </td>
-                                          );
-                                        }
-                                        if (r._isAdd && c.status === 'none') {
-                                          // 新增行：其他 SKU 列显示 ＋（点击给该 SKU 添加）
-                                          return (
-                                            <td key={s.id} style={{ ...tdBase, textAlign: 'center' }}>
-                                              <span onClick={() => startEdit(s, r)} title="给该 SKU 添加此器件" style={{ cursor: 'pointer', color: '#0A84FF', fontSize: 15, fontWeight: 700 }}>＋</span>
-                                            </td>
-                                          );
-                                        }
-                                        if (c.status === 'removed') {
-                                          return (
-                                            <td key={s.id} style={{ ...tdBase, textAlign: 'center' }}>
-                                              <span onClick={() => startEdit(s, r)} title="点击恢复" style={{ cursor: 'pointer', color: '#DC2626', textDecoration: 'line-through' }}>已移除</span>
-                                            </td>
-                                          );
-                                        }
-                                        const isDiff = c.status === 'replaced' || c.status === 'added';
-                                        const amt = (c.cost ?? 0) * (c.qty ?? 1);
-                                        const modelTip = c.newModel && c.newModel !== r.model
-                                          ? '替换型号：' + r.model + ' → ' + c.newModel
-                                          : (c.status === 'replaced' ? '已替换（单价/数量不同）' : '点击编辑：改数量/单价，或输入新型号=替换，点 ⊖ 移除');
-                                        return (
-                                          <td key={s.id} style={{ ...tdBase, textAlign: 'right' }}>
-                                            <div onClick={() => startEdit(s, r)} title={modelTip} style={{ cursor: 'pointer', background: isDiff ? '#FEF3C7' : 'transparent', borderRadius: 4, padding: '2px 6px' }}>
-                                              <div style={{ fontVariantNumeric: 'tabular-nums' }}>
-                                                {c.newModel && c.newModel !== r.model ? <b style={{ color: '#D97706' }}>{c.newModel} </b> : null}
-                                                ¥{(c.cost ?? 0).toFixed(2)} × {c.qty ?? 1}
-                                              </div>
-                                              <div style={{ fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>¥{amt.toFixed(2)}</div>
-                                            </div>
-                                          </td>
-                                        );
-                                      })}
-                                    </tr>,
-                                  );
-                                });
-                                // 模块末行：添加器件（Excel 式：填名称/型号后点某 SKU 列的 ＋）
-                                const adding = addingRows[mod];
-                                rows.push(
-                                  <tr key={`newrow-${mod}`}>
-                                    <td colSpan={2} style={{ ...tdBase, color: '#94A3B8' }}>
-                                      {adding ? (
-                                        <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
-                                          <Input size="small" autoFocus placeholder="器件名称" value={adding.name}
-                                            onChange={e => setAddingRows({ ...addingRows, [mod]: { ...adding, name: e.target.value } })} style={{ width: 130 }} />
-                                          <Input size="small" placeholder="型号" value={adding.model}
-                                            onChange={e => setAddingRows({ ...addingRows, [mod]: { ...adding, model: e.target.value } })} style={{ width: 110 }} />
-                                          <Button size="small" type="text" icon={<CloseOutlined />} onClick={() => setAddingRows(prev => { const n = { ...prev }; delete n[mod]; return n; })} />
-                                        </span>
-                                      ) : (
-                                        <Button size="small" type="link" icon={<PlusOutlined />} style={{ padding: 0 }}
-                                          onClick={() => setAddingRows({ ...addingRows, [mod]: { name: '', model: '' } })}>添加器件到此模块</Button>
-                                      )}
-                                    </td>
-                                    <td style={{ ...tdBase, color: '#CBD5E1', textAlign: 'right' }}>—</td>
-                                    {skus.map(s => {
-                                      const isNewEd = editingCell && editingCell.skuId === s.id && editingCell.rowKey === `new-${mod}`;
-                                      return (
-                                        <td key={s.id} style={{ ...tdBase, textAlign: 'center' }}>
-                                          {!adding ? null : isNewEd ? (
-                                            <span style={{ display: 'inline-flex', gap: 3, alignItems: 'center' }}>
-                                              <InputNumber size="small" autoFocus value={edQty} onChange={v => setEdQty(v ?? 0)} min={0} step={0.000001} style={{ width: 62 }} onPressEnter={() => saveNewAdd(s, mod)} />
-                                              <InputNumber size="small" value={edCost} onChange={v => setEdCost(v ?? 0)} min={0} precision={4} style={{ width: 76 }} onPressEnter={() => saveNewAdd(s, mod)} />
-                                              <Button size="small" type="link" icon={<CheckOutlined />} onClick={() => saveNewAdd(s, mod)} />
-                                              <Button size="small" type="link" icon={<CloseOutlined />} onClick={cancelEdit} />
-                                            </span>
-                                          ) : (
-                                            <span onClick={() => { const a = addingRows[mod]; if (!a || !a.name) { message.warning('请先填写器件名称'); return; } setEditingCell({ skuId: s.id, rowKey: `new-${mod}` }); setEdQty(1); setEdCost(0); }}
-                                              style={{ cursor: 'pointer', color: '#0A84FF', fontSize: 15, fontWeight: 700 }} title="添加到该 SKU">＋</span>
-                                          )}
-                                        </td>
-                                      );
-                                    })}
-                                  </tr>,
-                                );
-                              });
-                              return rows;
-                            })()}
-                          </tbody>
-                        </table>
-                      </div>
-                    ) : (
-                      <div style={{ textAlign: 'center', padding: 30, color: '#94A3B8', fontSize: 12 }}>
-                        暂无 SKU——点击"添加 SKU"创建第一个变体（如：存储配置不同、规格微调），然后在表格里改它的差异
-                      </div>
-                    )}
+                    {!selectedSku && <SkuProjectMergeButton projectId={selectedPid!} onSaved={async()=>{await loadSkus(selectedPid!);await loadProjects();}} />}
+                    <>
+                    <details className="sku-comparison-advanced"><summary>配置横向对照（只读）</summary>
+                      {skuOption && <ReactECharts echarts={echarts} option={skuOption} style={{height:180}} />}
+                      <SkuComparisonTable key={selectedPid} projectId={selectedPid!} platformFeeRate={selectedProject?.platform_fee_rate} boms={boms} skus={skus} diffs={skuDiffsMap} onOpen={selectConfiguration} />
+                    </details>
                     {/* SKU 列表（编辑/删除/成本汇总） */}
                     {skus.length > 0 && (
                       <DataTable tableId="proj_skus" dataSource={skus} rowKey="id" size="small" pagination={false} style={{ marginTop: 10 }}
                         columns={[
-                          { title: 'SKU 代号', dataIndex: 'sku_code', width: 110, render: (v: string) => <b style={{ fontSize: 12.5 }}>{v}</b> },
+                          { title: 'SKU 代号', dataIndex: 'sku_code', width: 110, render: (v: string,r:any) => <Button type="link" onClick={()=>setSelectedSkuId(r.id)}>{v}</Button> },
                           { title: '名称', dataIndex: 'sku_name', width: 130, ellipsis: true },
-                          { title: '规格差异说明', dataIndex: 'spec_desc', width: 210, ellipsis: true },
-                          { title: '整机成本', key: 'cost', width: 105, align: 'right' as const, render: (_: any, r: any) => { const c = calcSku(r); return <b style={{ color: '#CF0A2C', fontVariantNumeric: 'tabular-nums' }}>¥{c.cost.toFixed(2)}</b>; } },
-                          { title: '较基座', key: 'delta', width: 95, align: 'right' as const, render: (_: any, r: any) => { const v = calcSku(r).delta; return <span style={{ color: v > 0 ? '#D97706' : v < 0 ? '#10B981' : '#94A3B8', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{v > 0 ? '+' : ''}{v.toFixed(2)}</span>; } },
+                          { title: '差异摘要', dataIndex: 'spec_desc', width: 210, ellipsis: true },
+                          { title: '整机成本（含平台分摊费）', key: 'cost', width: 150, align: 'right' as const, render: (_: any, r: any) => { const c = calcSkuWhole(r); return <b style={{ color: '#CF0A2C', fontVariantNumeric: 'tabular-nums' }}>{c.issues.length?'待核对':`¥${platformMoney(c.cost)}`}</b>; } },
+                          { title: '较基座', key: 'delta', width: 95, align: 'right' as const, render: (_: any, r: any) => { const c=calcSkuWhole(r),v=c.delta; return <span style={{ color: v > 0 ? '#D97706' : v < 0 ? '#10B981' : '#94A3B8', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{c.issues.length ? '待核对':`${v>0?'+':''}${platformMoney(v)}`}</span>; } },
                           { title: '差异数', key: 'dc', width: 65, align: 'center' as const, render: (_: any, r: any) => (skuDiffsMap[r.id] || []).length },
                           {
-                            title: '操作', width: 160,
+                            title: '操作', width: 240,
                             render: (_: any, r: any) => (
-                              <Space size={0}>
-                                <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => setSkuDetail(r)}>详情</Button>
+                              <Space size={4} wrap>
+                                <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => selectConfiguration(r.id)}>管理 BOM</Button>
                                 <Button type="link" size="small" icon={<EditOutlined />} onClick={() => { setSkuEdit(r); skuForm.setFieldsValue(r); setSkuModal(true); }}>编辑</Button>
-                                <Popconfirm title="删除 SKU？（差异一并删除）" onConfirm={async () => { await deleteSku(r.id); await loadSkus(selectedPid!); }}><Button type="link" size="small" danger icon={<DeleteOutlined />}>删除</Button></Popconfirm>
+                                <Popconfirm title="删除 SKU？（差异一并删除）" onConfirm={async () => { try{await deleteSku(r.id);}catch(e){message.error(`删除未完成，SKU 与差异已保留：${String(e)}`);return;}try{await loadSkus(selectedPid!);message.success('SKU 已删除，历史原稿与恢复点保留');}catch(e){message.warning(`SKU 已删除，但刷新失败，请重新打开项目：${String(e)}`);} }}><Button type="link" size="small" danger icon={<DeleteOutlined />}>删除</Button></Popconfirm>
                               </Space>
                             ),
                           },
                         ]} />
                     )}
+                    </>
                   </div>
-                );
-              })(),
+                ),
             },
-          ]} />
+          ].map(tab=>({...tab,children:<PageActivity.Provider value={pageActive && tab.key===activeTab}>{tab.children}</PageActivity.Provider>}))} />
           </div>
         </div>
       )}
         </main>
 
       <Drawer
-        title="议价机会"
+        title="参照价差线索"
         open={negotiationOpen}
         onClose={() => setNegotiationOpen(false)}
         width={380}
         className="negotiation-drawer"
       >
         <div className="negotiation-summary">
-          <span>当前已识别机会</span>
-          <strong>¥{negotiationRows.reduce((sum: number, item: any) => sum + item.saving, 0).toFixed(2)}</strong>
-          <small>{refProjPid ? '基于已选择的参照项目' : '选择参照项目后生成可核验机会'}</small>
+          <span>参照价差 · 待核实</span>
+          <strong>¥{formatMoney(negotiationRows.reduce((sum: number, item: any) => sum + item.saving, 0))}</strong>
+          <small>{refProjPid ? '基于参照项目，需核对规格与报价条件' : '选择参照项目后显示价差线索'}</small>
         </div>
         <div className="negotiation-list">
           {negotiationRows.map(({ row, ref, saving }: any, index: number) => (
             <div className="negotiation-item" key={row.id || index}>
-              <div className="negotiation-item-top"><b>{row.part_name || '未命名器件'}</b><span className={saving > 0 ? 'is-saving' : ''}>{saving > 0 ? `可降 ¥${saving.toFixed(2)}` : '待核价'}</span></div>
+              <div className="negotiation-item-top"><b>{row.part_name || '未命名器件'}</b><span className={saving > 0 ? 'is-saving' : ''}>{saving > 0 ? `可降 ¥${formatMoney(saving)}` : '待核价'}</span></div>
               <div className="negotiation-item-meta">{row.part_model || '无型号'} · {row.module_name || '未归类'}</div>
-              <div className="negotiation-item-evidence">当前 ¥{Number(row.part_cost || 0).toFixed(2)} {ref ? `· 参考 ¥${Number(ref.part_cost || 0).toFixed(2)}` : '· 暂无参照证据'}</div>
+              <div className="negotiation-item-evidence">当前 ¥{formatMoney(Number(row.part_cost || 0))} {ref ? `· 参考 ¥${formatMoney(Number(ref.part_cost || 0))}` : '· 暂无参照证据'}</div>
             </div>
           ))}
           {negotiationRows.length === 0 && <div className="project-rail-empty">当前 BOM 暂无可分析器件。</div>}
@@ -2721,6 +2392,9 @@ export default function Projects() {
         </div>
       </Modal>
 
+      <Modal className="cost-report-modal" title="成本报告" open={reportOpen} onCancel={() => setReportOpen(false)} footer={null} width={1100} destroyOnHidden styles={{ body: { maxHeight: '76vh', overflowY: 'auto' } }}>
+        {selectedPid && <Suspense fallback="正在读取报告…"><Reports key={selectedPid} initialProjectId={selectedPid} /></Suspense>}
+      </Modal>
       <Modal title="BOM 回收站" open={recycleOpen} footer={null} onCancel={() => setRecycleOpen(false)} width={760}>
         <Alert type="info" showIcon message="软删除的 BOM 行会保留原始报价和修改记录；恢复后回到当前 BOM 草稿，不会改写已冻结版本。" style={{ marginBottom: 12 }} />
         {deletedBoms.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="回收站为空" /> : <Table size="small" rowKey="id" pagination={false} dataSource={deletedBoms} columns={[
@@ -2733,40 +2407,56 @@ export default function Projects() {
       </Modal>
 
       {/* Project edit modal */}
-      <Modal title={editing?.id ? '编辑项目' : '新建项目'} open={modalOpen} onOk={handleSaveProject} onCancel={() => { setModalOpen(false); setEditing(null); }} width={640} destroyOnClose>
-        <Form form={form} layout="vertical" initialValues={editing || { project_type: '在研', stage: 'Charter', tier: '主流级', status: '进行中', category: '未分类', specs: '', platform_fee_rate: 0, profit_rate: 0 }}>
+      <Modal className="project-edit-modal" title={editing?.id ? '编辑项目' : '新建项目'} open={modalOpen} onOk={handleSaveProject} onCancel={() => { if (!projectSaving) { setModalOpen(false); setEditing(null); } }} confirmLoading={projectSaving} okButtonProps={{ disabled: !!specError || specReadyCategory !== productCategory }} cancelButtonProps={{ disabled: projectSaving }} closable={!projectSaving} maskClosable={!projectSaving} width={720} destroyOnClose>
+        <Form form={form} layout="vertical" disabled={projectSaving} initialValues={{ project_type: '在研', stage: 'Charter', tier: '主流级', status: '进行中', category: '未分类', specs: '', platform_fee_rate: 0, profit_rate: 0 }}>
+          <Form.Item label="产品品类" name="category" extra="先选产品，再填写适用规格；可直接输入任意品类，规格均可选填。">
+            <AutoComplete options={[...new Set([...PRODUCT_CATEGORY_SUGGESTIONS, ...categories.map(c => c.name)])].map(value => ({ value }))} filterOption={(input, option) => String(option?.value || '').toLowerCase().includes(input.toLowerCase())} placeholder="选择或输入产品品类" allowClear maxLength={80} />
+          </Form.Item>
           <Row gutter={16}>
             <Col span={8}><Form.Item label="项目代号*" name="code" rules={[{ required: true }]}><Input /></Form.Item></Col>
             <Col span={8}><Form.Item label="项目名称*" name="name" rules={[{ required: true }]}><Input /></Form.Item></Col>
             <Col span={8}><Form.Item label="类型" name="project_type"><Select options={PROJECT_TYPES.map(t => ({ label: t, value: t }))} /></Form.Item></Col>
           </Row>
           <Row gutter={16}>
-            <Col span={8}><Form.Item label="品类" name="category" extra="如：显示器、手写笔、鼠标"><AutoComplete options={categories.map((c: any) => ({ label: c.name, value: c.name }))} placeholder="选择或输入品类" allowClear /></Form.Item></Col>
             <Col span={8}><Form.Item label="档位" name="tier"><Select options={TIERS.map(t => ({ label: t, value: t }))} /></Form.Item></Col>
-            <Col span={4}><Form.Item label="阶段" name="stage"><Select options={['Charter', 'CDCP', 'PDCP', 'ADCP', '量产后降本'].map(stage => ({ label: stage, value: stage }))} /></Form.Item></Col>
-            <Col span={4}><Form.Item label="状态" name="status"><Select options={PROJECT_STATUSES.map(s => ({ label: s, value: s }))} /></Form.Item></Col>
+            <Col span={8}><Form.Item label="阶段" name="stage"><Select options={['Charter', 'CDCP', 'PDCP', 'ADCP', '量产后降本'].map(stage => ({ label: stage, value: stage }))} /></Form.Item></Col>
+            <Col span={8}><Form.Item label="状态" name="status"><Select options={PROJECT_STATUSES.map(s => ({ label: s, value: s }))} /></Form.Item></Col>
           </Row>
-          {watchCategory === '显示器' ? (
+          {productCategory === '显示器' && (
             <Row gutter={16}>
               <Col span={8}><Form.Item label="屏幕尺寸" name="screen_size"><Select options={SCREEN_SIZES.map(s => ({ label: s, value: s }))} allowClear /></Form.Item></Col>
               <Col span={8}><Form.Item label="分辨率" name="resolution"><Select options={RESOLUTIONS.map(r => ({ label: r, value: r }))} allowClear /></Form.Item></Col>
               <Col span={4}><Form.Item label="刷新率" name="refresh_rate"><Select options={REFRESH_RATES.map(r => ({ label: r, value: r }))} allowClear /></Form.Item></Col>
               <Col span={4}><Form.Item label="面板" name="panel_type"><Select options={PANEL_TYPES.map(p => ({ label: p, value: p }))} allowClear /></Form.Item></Col>
             </Row>
-          ) : (
-            <Form.Item label={watchCategory === '手写笔' ? '关键规格（笔尖 / 压感 / 延迟）' : watchCategory === '鼠标' ? '关键规格（DPI / 重量 / 连接）' : '关键规格'} name="specs" extra="非显示器品类不填写屏幕尺寸；把影响报价和选型的关键指标写在这里">
-              <Input placeholder={watchCategory === '手写笔' ? '如：笔尖 0.7mm / 8192级 / 延迟 10ms' : watchCategory === '鼠标' ? '如：PAW3395 / 26000 DPI / 59g / 2.4G+蓝牙' : '如：无线 / DPI 1600 / 重量 89g'} />
-            </Form.Item>
           )}
+          {specError ? <Alert type="error" message={specError} /> : specReadyCategory !== productCategory ? <div role="status">正在加载适用规格…</div> : null}
+          <Row gutter={16}>{specFields.map(field => <Col xs={24} sm={8} key={field.id}><Form.Item label={`${field.field_label}${field.unit ? `（${field.unit}）` : ''}`} name={['_specValues', String(field.id)]}>
+            {field.data_type === 'number' && (!field.value_text || Number.isFinite(Number(field.value_text))) ? <InputNumber stringMode min="0" placeholder="未知可留空" style={{ width: '100%' }} /> : <Input placeholder="填写报价或选型依据，未知可留空" maxLength={2000} />}
+          </Form.Item></Col>)}</Row>
+          <Form.Item label={specFields.length || productCategory === '显示器' ? '补充规格' : '关键规格'} name="specs" extra="填写影响报价和选型的指标。已有规格文字会保留，不自动猜测或拆分。">
+            <Input.TextArea autoSize={{ minRows: 1, maxRows: 3 }} placeholder="例如：接口、功能、材料、工艺或配置差异；没有模板也可以直接填写" maxLength={2000} />
+          </Form.Item>
+          {!editing?.id && <section className="project-sku-plan" aria-label="建立 SKU 配置"><h3>先建立配置，BOM 可稍后录入</h3><p>填写各 SKU 的规格和整机目标成本（含平台分摊费）。暂未报价时保持空 BOM。</p>
+            <Form.List name="_initialSkus" rules={[{validator:async(_,rows)=>{const codes=(rows || []).map((row:any)=>String(row?.sku_code || '').trim().toLowerCase());if(new Set(codes).size!==codes.length)throw new Error('SKU 代号重复，请区分配置');}}]}>{(fields,{add,remove},{errors})=><>
+              {fields.map(field=><div className="project-sku-plan-row" key={field.key}>
+                <Form.Item label="SKU 代号" name={[field.name,'sku_code']} rules={[{required:true,whitespace:true,message:'填写配置代号'},{max:160},{validator:async(_,value)=>{if(value && (form.getFieldValue('_initialSkus') || []).some((row:any,index:number)=>index!==field.name && String(row?.sku_code || '').trim().toLowerCase()===String(value).trim().toLowerCase()))throw new Error('代号已被另一个 SKU 使用');}}]}><Input aria-label={`SKU ${field.name+1} 代号`} placeholder="如：标准版 / Pro" /></Form.Item>
+                <Form.Item label="名称（可选）" name={[field.name,'sku_name']} rules={[{max:160}]}><Input aria-label={`SKU ${field.name+1} 名称`} /></Form.Item>
+                <Form.Item label="整机目标成本（¥）" name={[field.name,'target_cost']}><InputNumber aria-label={`SKU ${field.name+1} 目标成本`} min={0} placeholder="未知留空" style={{width:'100%'}} /></Form.Item>
+                <Button type="text" icon={<DeleteOutlined />} aria-label={`移除待建 SKU ${field.name+1}`} onClick={()=>remove(field.name)} />
+                <Form.Item className="project-sku-plan-specs" label="配置规格" name={[field.name,'spec_desc']} rules={[{max:2000}]}><Input aria-label={`SKU ${field.name+1} 规格`} placeholder="如：尺寸、接口、内存、外壳或包装差异" /></Form.Item>
+              </div>)}<Form.ErrorList errors={errors} /><Button type="dashed" icon={<PlusOutlined />} disabled={fields.length>=100} onClick={()=>add({})}>增加 SKU 配置</Button>
+            </>}</Form.List>
+          </section>}
           <Row gutter={16}>
             <Col span={8}><Form.Item label="目标售价(¥)" name="target_price" extra="Charter 输入，不反推成本"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item></Col>
             <Col span={8}><Form.Item label="财务整机目标成本(¥)" name="financial_target_cost" extra="由财务录入，不自动推导"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item></Col>
             <Col span={8}><Form.Item label="Charter 假设" name="charter_assumptions"><Input placeholder="主要假设与风险" /></Form.Item></Col>
           </Row>
           <Row gutter={16}>
-            <Col span={8}><Form.Item label="平台费率(%)" name="platform_fee_rate"><InputNumber min={0} max={100} style={{ width: '100%' }} /></Form.Item></Col>
+            <Col span={8}><Form.Item label="平台分摊费率(%)" name="platform_fee_rate" extra="在项目顶部「平台分摊费」按品类统一设置"><InputNumber readOnly controls={false} style={{ width: '100%' }} /></Form.Item></Col>
             <Col span={8}><Form.Item label="利润/管销研费率(%)" name="profit_rate"><InputNumber min={0} max={100} style={{ width: '100%' }} /></Form.Item></Col>
-            {watchCategory === '显示器' && (
+            {productCategory === '显示器' && (
               <Col span={8}>
                 <div style={{ fontSize: 11.5, color: '#94A3B8', paddingTop: 30 }}>显示器规格参与「规格级项目预估」成本估算</div>
               </Col>
@@ -2774,6 +2464,14 @@ export default function Projects() {
           </Row>
         </Form>
       </Modal>
+
+      <PlatformFeeManager open={platformFeeOpen} onClose={() => setPlatformFeeOpen(false)} onChanged={async () => {
+        const m=await import('../db');
+        const [cats,list,nav]=await Promise.all([m.getProductCategories(),getProjects('','',categoryFilter),getAllSkus()]);
+        setCategories(cats);setProjects(list);setProjectNavSkus(nav);
+        const pid=selectedProjectIdRef.current;
+        if(pid){const snapshots=await getProjectCostSnapshots(pid);if(selectedProjectIdRef.current===pid)setCostSnapshots(snapshots);}
+      }} />
 
       {/* Import preview modal */}
       <Modal title={`BOM 导入预览 (${importPreview.length} 条)`} open={importModal} onOk={doImport} onCancel={() => setImportModal(false)} width={900} okText="确认导入">
@@ -2850,7 +2548,7 @@ export default function Projects() {
                 return (
                   <span style={{ fontSize: 10.5, lineHeight: 1.5, display: 'block' }}>
                     {issues.map((s: string, i: number) => <div key={`e${i}`} style={{ color: '#DC2626', display: 'inline-flex', alignItems: 'center', gap: 4 }}><EmojiIcon e="⚠" /> {s}</div>)}
-                    {warns.map((s: string, i: number) => <div key={`w${i}`} style={{ color: '#D97706' }}>⚠️ {s}</div>)}
+                    {warns.map((s: string, i: number) => <div key={`w${i}`} style={{ color: '#D97706' }}><EmojiIcon e="⚠️" /> {s}</div>)}
                   </span>
                 );
               },
@@ -2863,11 +2561,11 @@ export default function Projects() {
       {/* BOM add modal — 3 ways: from module library, from parts, manual */}
       <Modal title={bomEdit ? '编辑BOM项' : '添加器件到BOM'} open={bomModal} onOk={async () => {
         try {
-          const v = await bomForm.validateFields();
+          const v = await validateForm(bomForm); if (!v) return;
           const mode = v._addMode || 'manual';
           if (bomEdit) {
             // 同步更新 BOM 快照列（名称/型号/单价/分类），保证快照优先显示读到新值
-            await updateBOMItem(bomEdit.id, v.quantity, v.module_name || '', v.remark || '', false, {
+            await updateBOMItem(bomEdit.id, v.quantity, v.module_name || '', v.remark || '', true, {
               partName: v._part_name ?? bomEdit.part_name,
               partModel: v._part_model ?? bomEdit.part_model,
               cost: v._cost ?? bomEdit.part_cost,
@@ -2875,7 +2573,6 @@ export default function Projects() {
               subCategory: v._sub_category ?? bomEdit.sub_category,
             });
             // BOM 编辑只更新项目快照，不反向改写器件主档或其他项目的价格事实。
-            await recordProjectCostSnapshot(selectedPid!, 'part_changed', `调整BOM项：${v._part_name || bomEdit.part_name || ''}`);
           } else if (mode === 'module') {
             // Import all items from selected module
             if (!v._moduleId) { message.warning('请选择模块'); return; }
@@ -2893,7 +2590,7 @@ export default function Projects() {
               }
               await addBOMItem(selectedPid!, partId, item.quantity, item._modName || v._moduleName || '', item.remark || '', srcPid, false);
             }
-            await recordProjectCostSnapshot(selectedPid!, 'module_imported', `从模块库导入「${v._moduleName}」 ${items.length} 件`);
+            await recordProjectCostSnapshot(selectedPid!, 'module_imported', `从模块库导入「${v._moduleName}」 ${items.length} 件`); window.dispatchEvent(new CustomEvent('costhub-project-summary-updated',{detail:{projectId:selectedPid!}}));
             message.success(`已导入模块 [${v._moduleName}]: ${items.length} 件`);
           } else if (mode === 'parts') {
             await addBOMItem(selectedPid!, v.part_id, v.quantity, v.module_name || '', v.remark || '');
@@ -2915,8 +2612,7 @@ export default function Projects() {
           setBomModal(false); setBomEdit(null); loadBOM(selectedPid!); loadCostSnapshots(selectedPid!);
           scheduleAutoCompare(); // BOM 变化 → 后台自动识别物料差异
         } catch (e) {
-          console.error('BOM保存失败:', e);
-          message.error('保存失败: ' + (e instanceof Error ? e.message : String(e)));
+          reportFormError(e,bomForm);
         }
       }} onCancel={() => { setBomModal(false); setBomEdit(null); }} width={680} destroyOnClose>
         <Form form={bomForm} layout="vertical" initialValues={{ _addMode: 'module', quantity: 1, _quantity: 1, _cost: 0 }}>
@@ -2948,10 +2644,10 @@ export default function Projects() {
                     </div>
                     <Row gutter={16}>
                       <Col span={12}><Form.Item label="模块名" name="module_name"><Input placeholder="如: 主板模块" /></Form.Item></Col>
-                      <Col span={12}><Form.Item label="数量" name="quantity"><InputNumber min={0} step={0.000001} style={{ width: '100%' }} /></Form.Item></Col>
+                      <Col span={12}><Form.Item label="数量" name="quantity" rules={[{required:true},{type:'number',min:Number.MIN_VALUE,message:'单台用量须大于零；移除器件请用删除操作。'}]}><InputNumber min={0} step={0.000001} style={{ width: '100%' }} /></Form.Item></Col>
                     </Row>
                     <Form.Item label="备注" name="remark"><Input /></Form.Item>
-                    <Alert message="编辑后的名称/型号/大类/子类/单价将同步更新到器件库" type="info" showIcon style={{ marginTop: 8, fontSize: 12 }} />
+                    <Alert message="编辑仅更新本项目 BOM，不改变器件库或其他项目的价格。" type="info" showIcon style={{ marginTop: 8, fontSize: 12 }} />
                   </>
                 );
               }
@@ -3005,7 +2701,7 @@ export default function Projects() {
                             { title: '名称', dataIndex: 'part_name', ellipsis: true },
                             { title: '型号', dataIndex: 'part_model', width: 140, ellipsis: true },
                             { title: '大类', dataIndex: 'main_category', width: 70, render: (v: string) => <Tag color={getCategoryColor(v)}>{v}</Tag> },
-                            { title: '单价', dataIndex: 'cost', width: 80, align: 'right' as const, render: (v: number) => v?.toFixed(2) },
+                            { title: '单价', dataIndex: 'cost', width: 80, align: 'right' as const, render: (v: number) => formatMoney(v) },
                             { title: '数量', dataIndex: 'quantity', width: 60, align: 'center' as const, render: (v: number) => v != null ? (Number.isInteger(v) ? v : v.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')) : '-' },
                           ]} />
                       </div>
@@ -3090,7 +2786,7 @@ export default function Projects() {
 
       {/* Copy/Review/Measure modals - same */}
       <Modal title="复制项目" open={copyModal} onOk={async () => {
-        const v = await copyForm.validateFields();
+        const v = await validateForm(copyForm); if (!v) return;
         await copyProject(selectedPid!, v.code, v.name);
         setCopyModal(false); loadProjects(); message.success('已复制');
       }} onCancel={() => setCopyModal(false)}>
@@ -3099,7 +2795,7 @@ export default function Projects() {
           <Form.Item label="新名称" name="name" rules={[{ required: true }]}><Input /></Form.Item>
         </Form>
       </Modal>
-      <Modal title="阶段评审" open={reviewModal} onOk={async () => { const v = await form.validateFields(); const date = v._review_date; await saveCostReview({ project_id: selectedPid, stage: v.stage, reviewed_cost: v.reviewed_cost, reviewer: v.reviewer, remark: v.remark, reviewed_at: date ? date.format('YYYY-MM-DD HH:mm:ss') : undefined }); setReviewModal(false); loadReviews(selectedPid!); }} onCancel={() => setReviewModal(false)} width={420}>
+      <Modal title="阶段评审" open={reviewModal} onOk={async () => { const v = await validateForm(form); if (!v) return; const date = v._review_date; await saveCostReview({ project_id: selectedPid, stage: v.stage, reviewed_cost: v.reviewed_cost, reviewer: v.reviewer, remark: v.remark, reviewed_at: date ? date.format('YYYY-MM-DD HH:mm:ss') : undefined }); setReviewModal(false); loadReviews(selectedPid!); }} onCancel={() => setReviewModal(false)} width={420}>
         <Form form={form} layout="vertical">
           <Form.Item label="阶段" name="stage" rules={[{ required: true }]}><Select options={['Charter','CDCP','PDCP','ADCP','量产后降本'].map(s=>({label:s,value:s}))} /></Form.Item>
           <Form.Item label="成本(¥)" name="reviewed_cost" rules={[{ required: true }]}><InputNumber min={0} style={{ width:'100%' }} prefix="¥" /></Form.Item>
@@ -3110,16 +2806,14 @@ export default function Projects() {
           <Form.Item label="备注" name="remark"><Input /></Form.Item>
         </Form>
       </Modal>
-      <Modal title={editing?.id ? '编辑措施' : '添加降本措施'} open={measureModal} onOk={async () => { const v = await form.validateFields(); if (['已实现', '已完成'].includes(v.status) && Number(v.realized_saving || 0) > 0 && !String(v.realized_evidence || '').trim()) { message.warning('已实现降本必须填写报价或 BOM 版本证据'); return; } await saveMeasure({ project_id: selectedPid, ...editing, ...v }); setMeasureModal(false); setEditing(null); loadMeasures(selectedPid!); message.success('已保存'); }} onCancel={() => { setMeasureModal(false); setEditing(null); }}>
-        <Form form={form} layout="vertical"><Form.Item label="领域" name="main_category" rules={[{ required: true }]}><Select options={mainCats.map(c=>({label:c,value:c}))} /></Form.Item><Form.Item label="措施" name="measure" rules={[{ required: true }]}><Input /></Form.Item><Form.Item label="状态" name="status"><Select options={MEASURE_STATUSES.map(s=>({label:s,value:s}))} /></Form.Item><Row gutter={12}><Col span={12}><Form.Item label="预计节省（¥）" name="forecast_saving"><InputNumber min={0} precision={2} style={{ width: '100%' }} /></Form.Item></Col><Col span={12}><Form.Item label="已实现节省（¥）" name="realized_saving"><InputNumber min={0} precision={2} style={{ width: '100%' }} /></Form.Item></Col></Row><Form.Item label="实现证据（报价/BOM版本）" name="realized_evidence"><Input placeholder="如：报价批次#12、BOM v3" /></Form.Item><Form.Item label="负责人" name="owner"><Input /></Form.Item><Form.Item label="截止" name="due_date"><Input /></Form.Item><Form.Item label="备注" name="remark"><Input /></Form.Item></Form>
-      </Modal>
+      <MeasureFollowUpModal key={selectedPid} projectId={selectedPid!} value={measureModal ? editing : null} onClose={() => { setMeasureModal(false); setEditing(null); }} onSaved={() => loadMeasures(selectedPid!)} />
       {/* ODM 整机供应商编辑弹窗 */}
       {(() => {
         const odmIsNew = !psEditing?.id;
         return (
       <Modal title={psEditing?.id ? '编辑 ODM 供应商' : '添加 ODM 供应商'} open={psModalOpen}
         onOk={async () => {
-          const v = await psForm.validateFields();
+          const v = await validateForm(psForm); if (!v) return;
           const oldPrice = psEditing?.quoted_price ?? 0;
           const newPrice = v.quoted_price ?? 0;
           // 报价变动强制输入原因
@@ -3160,7 +2854,7 @@ export default function Projects() {
         );
       })()}
       {/* Target setting modal */}
-      <Modal title={editTarget?.id ? '编辑目标' : '设定领域成本目标'} open={targetModal} onOk={async () => { const v = await targetForm.validateFields(); await saveTarget({ ...editTarget, project_id: selectedPid, ...v }); setTargetModal(false); setEditTarget(null); loadTargets(selectedPid!); message.success('已保存'); }} onCancel={() => { setTargetModal(false); setEditTarget(null); }} width={400} destroyOnClose>
+      <Modal title={editTarget?.id ? '编辑目标' : '设定领域成本目标'} open={targetModal} onOk={async () => { const v = await validateForm(targetForm); if (!v) return; await saveTarget({ ...editTarget, project_id: selectedPid, ...v }); setTargetModal(false); setEditTarget(null); loadTargets(selectedPid!); message.success('已保存'); }} onCancel={() => { setTargetModal(false); setEditTarget(null); }} width={400} destroyOnClose>
         <Form form={targetForm} layout="vertical">
           <Form.Item label="领域" name="domain" rules={[{ required: true }]}><Select options={mainCats.map(c=>({label:c,value:c}))} /></Form.Item>
           <Form.Item label="目标成本(¥)" name="target_cost" rules={[{ required: true }]}><InputNumber min={0} style={{ width: '100%' }} prefix="¥" /></Form.Item>
@@ -3218,205 +2912,24 @@ export default function Projects() {
       {/* ====== SKU 添加/编辑弹窗 ====== */}
       <Modal title={skuEdit ? '编辑 SKU' : '添加 SKU'} open={skuModal}
         onOk={async () => {
-          const v = await skuForm.validateFields();
-          await saveSku({ ...skuEdit, ...v, project_id: selectedPid });
+          const v = await validateForm(skuForm); if (!v) return;
+          let saved=false;
+          try {
+          await saveSku({ ...skuEdit, ...v, supplier_name:String(v.supplier_name ?? '').trim(),expectedSupplierName:skuEdit?String(skuEdit.supplier_name || '').trim():undefined,expectedInfo:skuEdit?JSON.stringify([skuEdit.sku_code,skuEdit.sku_name || '',skuEdit.spec_desc || '',skuEdit.remark || '']):undefined,expectedPlan:skuEdit?JSON.stringify([skuEdit.target_cost ?? null,skuEdit.bom_state]):undefined,project_id: selectedPid });saved=true;
           setSkuModal(false);
           await loadSkus(selectedPid!);
           message.success('SKU 已保存');
+          }catch(e){message.error(saved?`SKU 已保存，刷新失败，请重新打开项目：${String(e)}`:`保存 SKU 失败：${String(e)}`);}
         }} onCancel={() => setSkuModal(false)} width={540} destroyOnClose>
-        <Form form={skuForm} layout="vertical">
+        <Form form={skuForm} layout="vertical" initialValues={{bom_state:'planned'}}>
           <Form.Item label="SKU 代号*" name="sku_code" rules={[{ required: true }]}><Input placeholder="如：M270-2K / M270-4K / M270-Pro" /></Form.Item>
           <Form.Item label="名称" name="sku_name"><Input placeholder="可选，如：27寸2K 标准版" /></Form.Item>
-          <Form.Item label="规格差异说明" name="spec_desc"><Input.TextArea rows={2} placeholder="与基座的差异描述，如：存储 64G→128G / 面板换 4K / 加升降支架" /></Form.Item>
+          <Form.Item label="当前供应商" name="supplier_name" extra="按实际报价核对；可修正误填值，原报价记录保留。"><Input aria-label="SKU 当前供应商" placeholder="未知可留空" maxLength={160} /></Form.Item>
+          <Form.Item label="规格 / 差异摘要" name="spec_desc"><Input.TextArea rows={2} placeholder="如：存储 64G→128G / 面板换 4K / 包装换彩盒" maxLength={2000} /></Form.Item>
+          <Form.Item label="整机目标成本（¥，含平台分摊费）" name="target_cost"><InputNumber min={0} placeholder="未知留空" style={{width:'100%'}} /></Form.Item>
+          {!skuEdit && <Form.Item label="BOM" name="bom_state"><Radio.Group options={[{value:'planned',label:'先留空，稍后导入'},{value:'ready',label:'沿用当前基础 BOM',disabled:!boms.length}]} /></Form.Item>}
           <Form.Item label="备注" name="remark"><Input /></Form.Item>
         </Form>
-      </Modal>
-
-      {/* ====== SKU 详情弹窗：合并 BOM（基座+差异）+ 差异规则管理 ====== */}
-      <Modal title={skuDetail ? `SKU 详情：${skuDetail.sku_code}${skuDetail.sku_name ? ' ' + skuDetail.sku_name : ''}` : 'SKU 详情'}
-        open={!!skuDetail} onCancel={() => setSkuDetail(null)} footer={null} width={980}
-        styles={{ body: { maxHeight: '75vh', overflow: 'auto' } }}>
-        {skuDetail && (() => {
-          const c = calcSku(skuDetail);
-          const bom = buildSkuBom(skuDetail);
-          const diffs = skuDiffsMap[skuDetail.id] || [];
-          return (
-            <div>
-              <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', marginBottom: 12, alignItems: 'flex-end' }}>
-                <div><div style={{ fontSize: 10.5, color: '#94A3B8' }}>基座 BOM 成本</div><b style={{ fontSize: 16, fontVariantNumeric: 'tabular-nums' }}>{bomTotalLabel}</b></div>
-                <div><div style={{ fontSize: 10.5, color: '#94A3B8' }}>差异合计</div><b style={{ fontSize: 16, color: c.delta > 0 ? '#D97706' : c.delta < 0 ? '#10B981' : '#64748B', fontVariantNumeric: 'tabular-nums' }}>{c.delta > 0 ? '+' : ''}{c.delta.toFixed(2)}</b></div>
-                <div><div style={{ fontSize: 10.5, color: '#94A3B8' }}>SKU 整机成本</div><b style={{ fontSize: 22, color: '#CF0A2C', fontVariantNumeric: 'tabular-nums' }}>¥{c.cost.toFixed(2)}</b></div>
-                {skuDetail.spec_desc && <div style={{ maxWidth: 320 }}><div style={{ fontSize: 10.5, color: '#94A3B8' }}>规格差异</div><span style={{ fontSize: 12 }}>{skuDetail.spec_desc}</span></div>}
-              </div>
-              {c.issues.length > 0 && <Alert type="warning" showIcon style={{ marginBottom: 10 }} message="差异引用问题（基座中找不到对应器件）" description={c.issues.join('；')} />}
-              {/* 合并 BOM（按模块分组） */}
-              <div style={{ marginBottom: 14 }}>
-                <div style={{ fontSize: 12, color: '#64748B', marginBottom: 6 }}>合并 BOM（基座 + 差异合成，仅展示不落库）——绿=新增 红=移除 黄=替换</div>
-                {Object.entries(bom.byMod).map(([mod, m]: any) => (
-                  <div key={mod} style={{ marginBottom: 8, border: '1px solid #E8ECF1', borderRadius: 8, overflow: 'hidden' }}>
-                    <div style={{ background: '#F8FAFC', padding: '5px 10px', display: 'flex', justifyContent: 'space-between' }}>
-                      <b style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4 }}><EmojiIcon e="📦" /> {mod}</b>
-                      <span style={{ fontSize: 12, fontWeight: 600, color: '#CF0A2C', fontVariantNumeric: 'tabular-nums' }}>¥{m.subtotal.toFixed(4)}</span>
-                    </div>
-                    <Table size="small" pagination={false} rowKey={(r: any) => String(r.id)} dataSource={m.items} columns={[
-                      { title: '名称', dataIndex: 'part_name', width: 170, ellipsis: true, render: (v: string, r: any) => <span style={{ textDecoration: r._skuStatus === 'removed' ? 'line-through' : 'none', color: r._skuStatus === 'removed' ? '#94A3B8' : undefined }}>{v}</span> },
-                      { title: '型号', dataIndex: 'part_model', width: 160, ellipsis: true, render: (v: string, r: any) => r._skuStatus === 'replaced' && r._newModel
-                        ? <span><span style={{ textDecoration: 'line-through', color: '#94A3B8' }}>{v}</span> <b style={{ color: '#D97706' }}>→ {r._newModel}</b></span>
-                        : v },
-                      { title: '单价', key: 'cost', width: 140, align: 'right' as const, render: (_: any, r: any) => r._skuStatus === 'replaced'
-                        ? <span><span style={{ textDecoration: 'line-through', color: '#94A3B8' }}>{(r.part_cost || 0).toFixed(4)}</span> <b style={{ color: '#D97706' }}>→ {(r._newCost || 0).toFixed(4)}</b></span>
-                        : <span style={{ fontVariantNumeric: 'tabular-nums' }}>{(r.part_cost || 0).toFixed(4)}</span> },
-                      { title: '数量', dataIndex: 'quantity', width: 60, align: 'center' as const, render: (v: number, r: any) => r._skuStatus === 'replaced' ? <b style={{ color: '#D97706' }}>{r._newQty ?? v}</b> : v },
-                      { title: '小计', key: 'sub', width: 110, align: 'right' as const, render: (_: any, r: any) => {
-                        const amt = r._skuStatus === 'replaced' ? (r._newCost || 0) * (r._newQty ?? (r.quantity || 1)) : (r.part_cost || 0) * (r.quantity || 1);
-                        return <b style={{ fontVariantNumeric: 'tabular-nums' }}>¥{amt.toFixed(4)}</b>;
-                      } },
-                      { title: '', key: 'tag', width: 62, render: (_: any, r: any) => r._skuStatus === 'added' ? <Tag color="green">新增</Tag> : r._skuStatus === 'removed' ? <Tag color="red">移除</Tag> : r._skuStatus === 'replaced' ? <Tag color="orange">替换</Tag> : null },
-                    ]} />
-                  </div>
-                ))}
-              </div>
-              {/* 差异规则管理 */}
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <span style={{ fontSize: 12, color: '#64748B' }}>差异规则（{diffs.length}）——基座成本变化自动联动</span>
-                  <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => { setDiffSkuId(skuDetail.id); setDiffEdit(null); diffForm.resetFields(); setDiffModal(true); }}>添加差异</Button>
-                </div>
-                <Table size="small" pagination={false} rowKey="id" dataSource={diffs} columns={[
-                  { title: '动作', dataIndex: 'diff_type', width: 70, render: (v: string) => v === 'add' ? <Tag color="green">加</Tag> : v === 'remove' ? <Tag color="red">减</Tag> : <Tag color="orange">换</Tag> },
-                  { title: '模块', dataIndex: 'module_name', width: 120, ellipsis: true },
-                  { title: '器件', dataIndex: 'part_name', width: 170, ellipsis: true },
-                  { title: '型号', dataIndex: 'part_model', width: 160, ellipsis: true, render: (v: string, r: any) => r.diff_type === 'replace' && r.new_model
-                    ? <span><span style={{ color: '#94A3B8' }}>{v}</span> <b style={{ color: '#D97706' }}>→ {r.new_model}</b></span>
-                    : v },
-                  { title: '数量', dataIndex: 'quantity', width: 60, align: 'center' as const },
-                  { title: '单价', dataIndex: 'unit_cost', width: 100, align: 'right' as const, render: (v: number, r: any) => r.diff_type === 'remove' ? <span style={{ color: '#94A3B8' }}>—</span> : <span style={{ fontVariantNumeric: 'tabular-nums' }}>¥{Number(v || 0).toFixed(4)}</span> },
-                  { title: '备注', dataIndex: 'remark', ellipsis: true },
-                  { title: '操作', width: 80, render: (_: any, r: any) => (
-                    <Space size={0}>
-                      <Button type="link" size="small" icon={<EditOutlined />} onClick={() => { setDiffSkuId(skuDetail.id); setDiffEdit(r); diffForm.setFieldsValue(r); setDiffModal(true); }} />
-                      <Popconfirm title="删除差异？" onConfirm={async () => {
-                        await deleteSkuDiff(r.id);
-                        const l = await getSkus(selectedPid!); setSkus(l);
-                        setSkuDiffsMap(await getAllSkuDiffs(l.map(s => s.id)));
-                        setSkuDetail({ ...skuDetail });
-                      }}><Button type="link" size="small" danger icon={<DeleteOutlined />} /></Popconfirm>
-                    </Space>
-                  )},
-                ]} />
-              </div>
-            </div>
-          );
-        })()}
-      </Modal>
-
-      {/* ====== 差异添加/编辑弹窗 ====== */}
-      <Modal title={diffEdit ? '编辑差异' : '添加差异'} open={diffModal}
-        onOk={async () => {
-          const v = await diffForm.validateFields();
-          const data: any = { ...diffEdit, ...v, sku_id: diffSkuId };
-          delete data._base;
-          await saveSkuDiff(data);
-          setDiffModal(false);
-          const l = await getSkus(selectedPid!); setSkus(l);
-          setSkuDiffsMap(await getAllSkuDiffs(l.map(s => s.id)));
-          if (skuDetail) setSkuDetail({ ...skuDetail });
-          message.success('差异已保存');
-        }} onCancel={() => setDiffModal(false)} width={600} destroyOnClose>
-        <Form form={diffForm} layout="vertical" initialValues={{ diff_type: 'add', quantity: 1 }}>
-          <Form.Item label="动作" name="diff_type" rules={[{ required: true }]}>
-            <Radio.Group optionType="button" buttonStyle="solid"
-              options={[{ label: '加（新增器件/模块）', value: 'add' }, { label: '减（移除基座器件）', value: 'remove' }, { label: '换（替换单价/数量）', value: 'replace' }]} />
-          </Form.Item>
-          <Form.Item noStyle shouldUpdate={(a: any, b: any) => a.diff_type !== b.diff_type}>
-            {({ getFieldValue }) => {
-              const t = getFieldValue('diff_type') || 'add';
-              return (
-                <>
-                  {t !== 'add' && (
-                    <Form.Item label="选择基座器件" name="_base" rules={[{ required: true, message: '请选择基座 BOM 中的器件' }]}>
-                      <Select showSearch placeholder="搜索基座 BOM 器件（模块/名称/型号）" options={skuBasePartOptions}
-                        onChange={(v: string) => {
-                          const m = skuPickBase(v);
-                          if (m) diffForm.setFieldsValue({ module_name: m.module_name, part_name: m.part_name, part_model: m.part_model, quantity: t === 'replace' ? m.quantity : undefined });
-                        }} />
-                    </Form.Item>
-                  )}
-                  {t === 'add' && (
-                    <>
-                      <Form.Item label="模块名" name="module_name" rules={[{ required: true }]}><Input placeholder="如：升降支架模块（可以是基座没有的新模块）" /></Form.Item>
-                      <Row gutter={12}>
-                        <Col span={12}><Form.Item label="器件名称" name="part_name" rules={[{ required: true }]}><Input /></Form.Item></Col>
-                        <Col span={12}><Form.Item label="型号" name="part_model"><Input /></Form.Item></Col>
-                      </Row>
-                    </>
-                  )}
-                  <Row gutter={12}>
-                    <Col span={8}><Form.Item label="数量" name="quantity" rules={[{ required: true }]}><InputNumber min={0} step={0.000001} style={{ width: '100%' }} /></Form.Item></Col>
-                    {(t === 'add' || t === 'replace') && <Col span={8}><Form.Item label={t === 'replace' ? '新单价(¥)' : '单价(¥)'} name="unit_cost" rules={[{ required: true }]}><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>}
-                    <Col span={t === 'add' || t === 'replace' ? 8 : 16}><Form.Item label="备注" name="remark"><Input /></Form.Item></Col>
-                  </Row>
-                  {t === 'replace' && (
-                    <Form.Item label="新型号（可选）" name="new_model" extra="留空 = 只换单价/数量；填写 = 替换型号（如 8GB → 16GB）">
-                      <Input placeholder="如：16GB" />
-                    </Form.Item>
-                  )}
-                  {(t === 'remove' || t === 'replace') && (
-                    <div style={{ fontSize: 11.5, color: '#94A3B8', marginTop: -4 }}>
-                      {t === 'remove' ? '移除后该器件从 SKU 中删除（成本扣除基座小计）' : '替换后按新单价/数量计成本，自动计算与基座的差额'}
-                    </div>
-                  )}
-                </>
-              );
-            }}
-          </Form.Item>
-        </Form>
-      </Modal>
-
-      {/* ====== 新增差异器件弹窗（对比表加行） ====== */}
-      <Modal title="新增差异器件" open={addPartModal}
-        onOk={saveAddPart} onCancel={() => setAddPartModal(false)} width={560} destroyOnClose>
-        <Form form={addPartForm} layout="vertical" initialValues={{ quantity: 1 }}>
-          <Form.Item label="添加到 SKU*" name="target_sku" rules={[{ required: true, message: '请选择目标 SKU' }]}>
-            <Select options={skus.map(s => ({ label: `${s.sku_code}${s.sku_name ? ' ' + s.sku_name : ''}`, value: s.id }))} placeholder="选择要添加器件的 SKU" />
-          </Form.Item>
-          <Form.Item label="模块名*" name="module_name" rules={[{ required: true }]}><Input placeholder="如：升降支架模块（可以是基座没有的新模块）" /></Form.Item>
-          <Row gutter={12}>
-            <Col span={12}><Form.Item label="器件名称*" name="part_name" rules={[{ required: true }]}><Input /></Form.Item></Col>
-            <Col span={12}><Form.Item label="型号" name="part_model"><Input /></Form.Item></Col>
-          </Row>
-          <Row gutter={12}>
-            <Col span={12}><Form.Item label="数量" name="quantity" rules={[{ required: true }]}><InputNumber min={0} step={0.000001} style={{ width: '100%' }} /></Form.Item></Col>
-            <Col span={12}><Form.Item label="单价(¥)" name="unit_cost" rules={[{ required: true }]}><InputNumber min={0} precision={4} style={{ width: '100%' }} /></Form.Item></Col>
-          </Row>
-        </Form>
-      </Modal>
-
-      {/* ====== SKU 差异导入预览弹窗 ====== */}
-      <Modal title={`SKU 差异导入预览 (${skuImportRows.length} 条)`} open={skuImportModal} onOk={doSkuImport} onCancel={() => { setSkuImportModal(false); setSkuImportRows([]); }} width={880} okText="确认导入" okButtonProps={{ disabled: skuImportRows.some((r: any) => (r._issues || []).length > 0) }}>
-        <div style={{ marginBottom: 12, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 12.5 }}>导入到 SKU：</span>
-          <Select size="small" style={{ width: 260 }} value={skuImportTarget} onChange={v => setSkuImportTarget(v)}
-            options={skus.map(s => ({ label: `${s.sku_code}${s.sku_name ? ' ' + s.sku_name : ''}`, value: s.id }))} />
-          <span style={{ fontSize: 11.5, color: '#94A3B8' }}>
-            列：模块 / 器件名称 / 型号 / 数量 / 单价；基座中已存在的器件自动识别为<b>替换</b>，否则为<b>新增</b>；与基座一致的行自动跳过
-          </span>
-        </div>
-        <Table size="small" pagination={false} rowKey={(_: any, i: any) => String(i)} dataSource={skuImportRows}
-          rowClassName={(r: any) => (r._issues || []).length > 0 ? 'ant-table-row-danger' : ''}
-          columns={[
-            { title: '模块', dataIndex: 'module_name', width: 110, ellipsis: true },
-            { title: '器件名称', dataIndex: 'name', width: 170, ellipsis: true },
-            { title: '型号', dataIndex: 'model', width: 140, ellipsis: true },
-            { title: '数量', dataIndex: 'quantity', width: 70, align: 'center' as const },
-            { title: '单价(¥)', dataIndex: 'cost', width: 100, align: 'right' as const, render: (v: number) => v.toFixed(4) },
-            {
-              title: '导入动作', key: 'action', width: 240,
-              render: (_: any, r: any) => (r._issues || []).length > 0
-                ? <span style={{ color: '#DC2626', fontSize: 12 }}>⚠️ {(r._issues || []).join('；')}</span>
-                : (() => { const a = skuImportAction(r, skuImportTarget ?? 0); const color = a.action === 'replace' ? 'orange' : a.action === 'restore' ? 'blue' : a.action === 'skip' ? 'default' : 'green'; return <Tag color={color}>{a.label}</Tag>; })(),
-            },
-          ]} />
       </Modal>
 
       {/* ====== 跨项目报价比对弹窗（同模块；规则分组实时 + AI 疑似后台识别 + 人工确认沉淀） ====== */}
@@ -3452,14 +2965,14 @@ export default function Projects() {
               <div key={g.key} style={{ border: '1px solid #E8ECF1', borderRadius: 8, marginBottom: 6, padding: '8px 12px', background: '#FAFBFC' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
                   <b style={{ fontSize: 12.5 }}>{g.canonical}</b>
-                  {g.rows.length > 1 && <Tag color={diff > 0 ? 'orange' : 'green'} style={{ margin: 0 }}>{diff > 0 ? `价差 ¥${diff.toFixed(2)}` : '价格一致'}</Tag>}
+                  {g.rows.length > 1 && <Tag color={diff > 0 ? 'orange' : 'green'} style={{ margin: 0 }}>{diff > 0 ? `价差 ¥${formatMoney(diff)}` : '价格一致'}</Tag>}
                   {g.rows.length > 1 && <Tag style={{ margin: 0 }}>{g.rows.length} 项目</Tag>}
                 </div>
                 {g.rows.map((r: any, i: number) => (
                   <div key={i} style={{ fontSize: 12, display: 'flex', gap: 10, alignItems: 'center', padding: '1px 0' }}>
                     <b style={{ width: 70 }}>{r.project}</b>
                     <span style={{ width: 180, color: '#64748B', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.name} {r.model}</span>
-                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>¥{r.cost.toFixed(2)} × {r.quantity}</span>
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>¥{formatMoney(r.cost)} × {r.quantity}</span>
                     {diff > 0 && r.cost === max && <Tag color="red" style={{ margin: 0, fontSize: 10 }}>最高</Tag>}
                     {diff > 0 && r.cost === min && <Tag color="green" style={{ margin: 0, fontSize: 10 }}>最低</Tag>}
                   </div>
@@ -3478,16 +2991,16 @@ export default function Projects() {
             return (
               <div key={gi} style={{ border: '1px dashed #C7D2FE', borderRadius: 8, marginBottom: 6, padding: '8px 12px', background: '#F5F7FF' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                  <b style={{ fontSize: 12.5, color: '#4F46E5' }}>❓ {g.name}</b>
+                  <b style={{ fontSize: 12.5, color: '#4F46E5' }}><EmojiIcon e="❓" /> {g.name}</b>
                   <Tag color="purple" style={{ margin: 0 }}>疑似同一物料</Tag>
-                  {diff > 0 && <Tag color="orange" style={{ margin: 0 }}>价差 ¥{diff.toFixed(2)}</Tag>}
+                  {diff > 0 && <Tag color="orange" style={{ margin: 0 }}>价差 ¥{formatMoney(diff)}</Tag>}
                 </div>
                 {g.reason && <div style={{ fontSize: 11.5, color: '#64748B', marginBottom: 4 }}>AI 判断：{g.reason}</div>}
                 {g.rows.map((r: any, i: number) => (
                   <div key={i} style={{ fontSize: 12, display: 'flex', gap: 10, padding: '1px 0' }}>
                     <b style={{ width: 70 }}>{r.project}</b>
                     <span style={{ width: 180, color: '#64748B', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.name} {r.model}</span>
-                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>¥{r.cost.toFixed(2)} × {r.quantity}</span>
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>¥{formatMoney(r.cost)} × {r.quantity}</span>
                   </div>
                 ))}
                 <div style={{ marginTop: 6, display: 'flex', gap: 8 }}>
@@ -3501,85 +3014,29 @@ export default function Projects() {
       </Modal>
 
       {/* ====== 报价情报弹窗（后台自动识别发现的问题） ====== */}
-      <Modal title={<span><BulbOutlined /> AI 情报中心（报价差异 · 自主建议 · 巡检发现）</span>} open={insightModal} onCancel={() => { insightOpenGeneration.current++; setInsightModal(false); }} footer={null} width={820}
+      <Modal title={<span><BulbOutlined /> AI 情报中心（报价差异 · 分析记录）</span>} open={insightModal} onCancel={() => { insightOpenGeneration.current++; setInsightModal(false); }} footer={null} width={820}
         styles={{ body: { maxHeight: '72vh', overflow: 'auto' } }}>
         <div style={{ marginBottom: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <Segmented size="small" value={aiTab} onChange={(v: any) => { insightOpenGeneration.current++; setAiTab(v as any); }}
-            options={[{ label: `报价差异 ${insights.filter((x: any) => x.status === 'unread').length}`, value: 'diff' }, { label: `自主建议 ${adviceList.filter((x: any) => x.status === 'open').length}`, value: 'advice' }, { label: `巡检发现 ${auditList.filter((x: any) => x.status === 'unread').length}`, value: 'audit' }]} />
-          <span style={{ fontSize: 11.5, color: '#94A3B8' }}>
-            {aiTab === 'diff' ? '跨项目同物料报价差异（确认/标记/归档）' : aiTab === 'advice' ? '成本机会/风险点（后台规则发现 + AI 润色）' : '数据质量与风险检查（可标记已读/忽略）'}
-          </span>
+          <Segmented size="small" value={aiTab} onChange={(v: any) => { insightOpenGeneration.current++; setAiTab(v); }}
+            options={[{ label: `报价差异 ${insights.filter((x: any) => x.status === 'unread').length}`, value: 'diff' }, { label: '分析记录', value: 'analysis' }]} />
+          <span style={{ fontSize: 11.5, color: '#94A3B8' }}>{aiTab === 'diff' ? '跨项目同物料报价差异（确认/标记/归档）' : '已保存的分析参考，使用前请核对当前数据'}</span>
         </div>
-        {aiTab === 'advice' && (
-          <div>
-            <div style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Button size="small" type={adviceShowDone ? 'default' : 'primary'} onClick={() => setAdviceShowDone(!adviceShowDone)}>
-                {adviceShowDone ? '显示全部' : '仅看待处理'}{(() => { const c = adviceList.filter((x: any) => x.status !== 'open').length; return c > 0 ? `（已处理 ${c}）` : ''; })()}
-              </Button>
-              <span style={{ fontSize: 11.5, color: '#94A3B8' }}>展开建议查看依据，并选择后续处理动作</span>
-            </div>
-            {recommendationList.length > 0 && <details style={{ marginBottom: 12 }}><summary style={{ cursor: 'pointer', color: 'var(--color-text-secondary)', padding: '8px 0' }}>结构化分析参考（{recommendationList.length} 条）</summary>{(() => {
-              const list = adviceShowDone ? recommendationList : recommendationList.filter(item => item.status === 'open');
-              if (list.length === 0) return <div style={{ textAlign: 'center', padding: 30, color: '#94A3B8', fontSize: 12 }}>暂无待处理结构化建议</div>;
-              return list.map(recommendation => (
-                <RecommendationCard
-                  key={`structured-${recommendation.id}`}
-                  recommendation={recommendation}
-                  onOpen={() => openRecommendation(recommendation)}
-                  onTodo={() => recommendationTodo(recommendation)}
-                  onAdopt={() => recommendationFeedback(recommendation, { adoptionStatus: 'adopted' })}
-                  onResult={input => recommendationFeedback(recommendation, { adoptionStatus: 'done', ...input })}
-                  onUseful={() => recommendationFeedback(recommendation, { usefulness: 'useful' })}
-                  onNotUseful={() => recommendationFeedback(recommendation, { usefulness: 'not_useful' })}
-                />
-              ));
-            })()}</details>}
-            {(() => {
-              const list = adviceShowDone ? adviceList : adviceList.filter((x: any) => x.status === 'open');
-              if (list.length === 0) return <div style={{ textAlign: 'center', padding: 30, color: '#94A3B8', fontSize: 12 }}>暂无建议——系统空闲时自动分析成本机会/风险点</div>;
-              return list.map((a: any) => (
-                <div key={a.id} style={{ border: '1px solid #E9D5FF', borderLeft: '3px solid #7C3AED', borderRadius: 8, padding: '8px 12px', marginBottom: 6, background: a.status === 'open' ? 'var(--color-surface, #fff)' : '#FAFAFA', opacity: a.status === 'open' ? 1 : 0.7 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <b style={{ fontSize: 12.5, flex: 1, minWidth: 0 }}>{a.title}</b>
-                    <Tag color="purple" style={{ margin: 0, fontSize: 10.5 }}>自主建议</Tag>
-                    {a.status !== 'open' && <Tag style={{ margin: 0, fontSize: 10.5 }} color={a.status === 'done' ? 'green' : 'default'}>{a.status === 'done' ? '已处理' : '已忽略'}</Tag>}
-                    <span style={{ fontSize: 11, color: '#94A3B8' }}>{(a.created_at || '').slice(0, 16)}</span>
-                  </div>
-                  <div style={{ fontSize: 12, color: '#64748B', lineHeight: 1.6, marginTop: 3, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{a.detail}</div>
-                  {a.status === 'open' && (
-                    <div style={{ marginTop: 6, display: 'flex', gap: 8 }}>
-                      <Button size="small" type="primary" onClick={() => void convertAdvisorToMeasure(a)}>转为措施</Button>
-                      {a.ref_type === 'part' && <Button size="small" onClick={() => void convertAdvisorToNegotiation(a)}>转为谈价项</Button>}
-                      <Button size="small" type="primary" onClick={async () => { try { await updateAdvisorStatus(a.id, 'done'); window.dispatchEvent(new CustomEvent('costhub-advisor-done')); const r = await getAdvisorInsights(); setAdviceList(r); } catch (e: any) { message.error('操作失败：' + String(e?.message || e)); } }}>✓ 已处理</Button>
-                      <Button size="small" onClick={async () => { try { await updateAdvisorStatus(a.id, 'dismissed'); window.dispatchEvent(new CustomEvent('costhub-advisor-done')); const r = await getAdvisorInsights(); setAdviceList(r); } catch (e: any) { message.error('操作失败：' + String(e?.message || e)); } }}>忽略</Button>
-                    </div>
-                  )}
-                </div>
-              ));
-            })()}
-          </div>
-        )}
-        {aiTab === 'audit' && (
-          <div>
-            {(() => {
-              const list = [...auditList].sort((a, b) => Number(b.status === 'unread') - Number(a.status === 'unread'));
-              if (list.length === 0) return <div style={{ textAlign: 'center', padding: 30, color: '#94A3B8', fontSize: 12 }}>暂无巡检发现——数据无异常时保持安静</div>;
-              return list.map((ft: any) => (
-                <div key={ft.id} style={{ padding: '9px 12px', background: ft.level === 'warn' ? '#FFFBEB' : '#F0F7FF', border: ft.level === 'warn' ? '1px solid #FDE68A' : '1px solid #BFDBFE', borderRadius: 8, marginBottom: 6 }}>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 3 }}>
-                    <Tag color={ft.level === 'warn' ? 'orange' : 'blue'} style={{ margin: 0, flexShrink: 0, fontSize: 10.5 }}>{ft.source === 'ai' ? 'AI 洞察' : '规则发现'}</Tag>
-                    <b style={{ fontSize: 12.5, flex: 1, minWidth: 0 }}>{ft.title}</b>
-                    <a style={{ fontSize: 11.5, flexShrink: 0 }} onClick={async (e) => { e.stopPropagation(); if (ft.status === 'unread') { try { await markAuditRead(ft.id); } catch {} } else { try { await dismissAuditFinding(ft.id); } catch {} } try { setAuditList(await getAuditFindings()); } catch {} window.dispatchEvent(new CustomEvent('costhub-audit-changed')); window.dispatchEvent(new CustomEvent('costhub-insights-changed')); }}>{ft.status === 'unread' ? '标记已读' : '忽略'}</a>
-                  </div>
-                  <div style={{ fontSize: 12, color: '#4B5563', lineHeight: 1.6 }}>{ft.detail}</div>
-                  {ft.suggestion && <div style={{ marginTop: 4, fontSize: 11.5, color: '#3730A3' }}><b>💡 建议：</b>{ft.suggestion}</div>}
-                </div>
-              ));
-            })()}
-          </div>
-        )}
+        {aiTab === 'analysis' && <div>
+          <Button size="small" onClick={() => setAnalysisShowAll(!analysisShowAll)}>{analysisShowAll ? '仅看未处理记录' : '显示全部记录'}</Button>
+          {(() => {
+            const list = analysisShowAll ? recommendationList : recommendationList.filter(item => item.status === 'open');
+            if (!list.length) return <Empty description="暂无分析记录" />;
+            return list.map(recommendation => <RecommendationCard key={recommendation.id} recommendation={recommendation}
+              onOpen={() => openRecommendation(recommendation)} onTodo={() => recommendationTodo(recommendation)}
+              onAdopt={() => recommendationFeedback(recommendation, { adoptionStatus: 'adopted' })}
+              onResult={input => recommendationFeedback(recommendation, { adoptionStatus: 'done', ...input })}
+              onUseful={() => recommendationFeedback(recommendation, { usefulness: 'useful' })}
+              onNotUseful={() => recommendationFeedback(recommendation, { usefulness: 'not_useful' })} />);
+          })()}
+        </div>}
         {aiTab === 'diff' && (
         <>
+        {focusedInsight && <Button type="link" onClick={()=>setFocusedInsight(undefined)}>查看全部报价差异</Button>}
         <div style={{ marginBottom: 10, fontSize: 12, color: '#94A3B8' }}>
           导入 BOM 或报价变动后自动后台识别；发现"疑似同物料但报价差异明显"时在此提醒。
           确认同一 → 沉淀别名自动归组（组即消除，不再重现）；标记不同 → 沉淀否定组合，AI/规则均不再建议；归档（已读）→ 移出待处理，可在「全部」查看或恢复。
@@ -3611,7 +3068,7 @@ export default function Projects() {
               return (
                 <div key={idx} style={{ marginBottom: 12 }}>
                   <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
-                    📦 {ins.module_name} <Tag color="green" style={{ marginLeft: 8 }}>已处理 {handled.length} 组</Tag>
+                    <EmojiIcon e="📦" /> {ins.module_name} <Tag color="green" style={{ marginLeft: 8 }}>已处理 {handled.length} 组</Tag>
                   </div>
                   {handled.map((h: any, hi: number) => (
                     <div key={hi} style={{ border: '1px solid #E8ECF1', borderRadius: 8, marginBottom: 6, padding: '8px 12px', background: '#FAFBFC' }}>
@@ -3638,7 +3095,7 @@ export default function Projects() {
               );
             });
           }
-          const list = insights.filter(ins => insightView === 'pending' ? ins.status === 'unread' : true);
+          const list = insights.filter(ins => (!focusedInsight || ins.id===focusedInsight) && (insightView !== 'pending' || ins.status === 'unread'));
           return list.length === 0
             ? <div style={{ textAlign: 'center', padding: 40, color: '#94A3B8', fontSize: 12 }}>
                 {insightView === 'pending' ? '没有待处理的情报（未读）——导入 BOM 或修改报价后会自动后台识别' : '暂无情报——导入 BOM 或修改报价后会自动后台识别'}
@@ -3650,7 +3107,7 @@ export default function Projects() {
                   <div key={idx} style={{ marginBottom: 12 }}>
                     <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
                       <Checkbox checked={insightSelected.has(ins.id)} onChange={() => toggleInsightSelect(ins.id)} />
-                      <span>📦 {ins.module_name}</span>
+                      <span><EmojiIcon e="📦" /> {ins.module_name}</span>
                       {ins.status === 'unread' && <Tag color="red" style={{ margin: 0 }}>未读</Tag>}
                       {ins.status === 'read' && data.length > 0 && <Tag color="default" style={{ margin: 0 }}>已归档</Tag>}
                       {data.length === 0 && <Tag color="green" style={{ margin: 0 }}>已核对 ✓</Tag>}
@@ -3661,7 +3118,7 @@ export default function Projects() {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
                     <b style={{ fontSize: 12.5, color: g.type === 'ai' ? '#4F46E5' : '#334155' }}><EmojiIcon e={g.type === 'ai' ? '❓' : '📌'} /> {g.name}</b>
                     <Tag color={g.type === 'ai' ? 'purple' : 'orange'} style={{ margin: 0 }}>{g.type === 'ai' ? '疑似同一物料' : '报价差异明显'}</Tag>
-                    <Tag color="red" style={{ margin: 0 }}>价差 ¥{(g.diff || 0).toFixed(2)}</Tag>
+                    <Tag color="red" style={{ margin: 0 }}>价差 ¥{formatMoney((g.diff || 0))}</Tag>
                     {(() => { let exCnt = 0; (g.rows || []).forEach((_: any, rri: number) => { if (rowExcluded.has(ins.id + '|' + gi + '|' + rri)) exCnt++; }); return exCnt > 0 ? <Tag color="volcano" style={{ margin: 0, fontSize: 10.5 }}>已排除 {exCnt} 行</Tag> : null; })()}
                   </div>
                   {g.reason && <div style={{ fontSize: 11.5, color: '#64748B', marginBottom: 4 }}>{g.reason}</div>}
@@ -3672,7 +3129,7 @@ export default function Projects() {
                     const save = (maxP - minP) * Math.max(...g.rows.map((r: any) => r.quantity || 1));
                     return save > 0.01 ? (
                       <div style={{ fontSize: 11.5, marginBottom: 4, color: '#16A34A', background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 6, padding: '3px 8px' }}>
-                        <EmojiIcon e="💰" /> 若按最低价 ¥{minP.toFixed(2)} 谈，每台最多可省 <b>¥{save.toFixed(2)}</b>
+                        <EmojiIcon e="💰" /> 若按最低价 ¥{formatMoney(minP)} 谈，每台最多可省 <b>¥{formatMoney(save)}</b>
                       </div>
                     ) : null;
                   })()}

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { loadSnapshot } from '../components/CostPackageButton';
 
 const db = vi.hoisted(() => ({
   getProjects: vi.fn(async () => []),
@@ -22,7 +23,6 @@ vi.mock('../db', () => db);
 
 describe('stage cost package source chain', () => {
   it('does not export stale props when the live BOM is empty and uses freshly read measures/reviews', async () => {
-    const { loadSnapshot } = await import('../components/CostPackageButton');
     const snapshot = await loadSnapshot(
       { id: 3, code: 'P-03', name: '当前项目', category: '显示器', platform_fee_rate: 2 },
       [{ part_name: '旧缓存器件', part_cost: 30, quantity: 1 }],

@@ -1,3 +1,4 @@
+import { formatMoney as formatMoneyNumber } from './formatMoney';
 // CostHub 统一图表主题
 // 所有 ECharts 图表共享的样式配置，支持 macOS 玻璃等主题
 // 用法：在 option 里覆盖需要的字段，未覆盖的自动继承这里
@@ -90,9 +91,9 @@ export function chartBarSeries(extra: any = {}) {
       borderRadius: [8, 8, 0, 0],
     },
     // 平滑动画
-    animationDuration: 600,
+    animationDuration: 240,
     animationEasing: 'cubicOut' as const,
-    animationDelay: (idx: number) => idx * 40,
+    animationDelay: 0,
     ...extra,
   };
 }
@@ -115,7 +116,7 @@ export function chartLineSeries(extra: any = {}) {
         ],
       },
     },
-    animationDuration: 800,
+    animationDuration: 240,
     animationEasing: 'cubicOut' as const,
     ...extra,
   };
@@ -129,7 +130,7 @@ export function goalMarkLine(value: number, label = '目标成本', color = '#FF
     lineStyle: { color, type: 'dashed' as const, width: 1.5 },
     label: {
       show: true, position: 'insideEndTop' as const, fontSize: 10, color,
-      formatter: `${label}: ¥${value.toFixed(2)}`,
+      formatter: `${label}: ¥${formatMoneyNumber(value)}`,
       backgroundColor: 'rgba(255,255,255,0.85)', padding: [2, 6], borderRadius: 4,
     },
     data: [{ yAxis: value }],
@@ -154,7 +155,7 @@ export function chartPieSeries(extra: any = {}) {
       scaleSize: 6,
     },
     animationType: 'scale' as const,
-    animationDuration: 700,
+    animationDuration: 240,
     ...extra,
   };
 }
@@ -167,8 +168,108 @@ export function chartGrid(extra: any = {}) {
 
 // 深色文字工具函数
 export function formatMoney(v: number): string {
-  return `¥${v.toFixed(2)}`;
+  return `¥${formatMoneyNumber(v)}`;
 }
 
 // 检测组件是否在 macOS 主题下的 hook 帮助（如果需要在渲染时动态响应主题变化）
 export { isMacos };
+
+const list = (value: any): any[] => value == null ? [] : Array.isArray(value) ? value : [value];
+
+// Keep source values and formatters intact; change presentation and viewport only.
+export function interactiveChartOption(option: any, motion: boolean, colors: { text: string; muted: string; line: string; surface: string }, viewportItems?: number) {
+  const axis = (items: any) => list(items).map(item => ({ ...item,
+    axisLabel: { ...item.axisLabel, color: colors.muted }, nameTextStyle: { ...item.nameTextStyle, color: colors.muted },
+    axisLine: { ...item.axisLine, lineStyle: { ...item.axisLine?.lineStyle, color: colors.line } },
+    splitLine: { ...item.splitLine, lineStyle: { ...item.splitLine?.lineStyle, color: colors.line } },
+    axisPointer: { ...item.axisPointer, lineStyle: { ...item.axisPointer?.lineStyle, color: colors.muted, type: 'dashed' }, label: { ...item.axisPointer?.label, backgroundColor: colors.surface, color: colors.text } },
+  }));
+  const animation = motion && option.animation !== false;
+  const result: any = { ...option, animation, animationDuration: animation ? 240 : 0, animationDurationUpdate: animation ? 180 : 0,
+    animationDelay: 0, animationDelayUpdate: 0, animationEasing: 'cubicOut', animationEasingUpdate: 'cubicOut',
+    aria: { ...option.aria, enabled: true }, textStyle: { ...option.textStyle, color: colors.text },
+    title: list(option.title).map(title => ({ ...title, textStyle: { ...title.textStyle, color: colors.text }, subtextStyle: { ...title.subtextStyle, color: colors.muted } })),
+    tooltip: { ...chartTooltip(option.tooltip?.trigger || 'axis'), ...option.tooltip, confine: true, hideDelay: option.tooltip?.hideDelay ?? 0, transitionDuration: animation ? 0.1 : 0,
+      textStyle: { ...option.tooltip?.textStyle, color: colors.text }, backgroundColor: colors.surface },
+    series: list(option.series).map(series => ({ ...(series.type === 'pie' ? { stillShowZeroSum: false } : {}), ...series, animation: animation && series.animation !== false,
+      ...(['pie', 'heatmap', 'treemap'].includes(series.type) && series.itemStyle?.borderWidth ? { itemStyle: { ...series.itemStyle, borderColor: colors.surface } } : {}),
+      ...(series.type === 'treemap' && series.levels ? { levels: series.levels.map((level: any) => ({ ...level, itemStyle: { ...level.itemStyle, borderColor: colors.surface } })) } : {}),
+      animationDuration: animation ? 240 : 0, animationDurationUpdate: animation ? 180 : 0, animationDelay: 0, animationDelayUpdate: 0,
+      animationEasing: 'cubicOut', animationEasingUpdate: 'cubicOut', stateAnimation: { duration: 0 }, label: { ...series.label, color: colors.text },
+      emphasis: { ...series.emphasis, focus: series.emphasis?.focus || (series.type === 'pie' ? 'self' : 'series'), scale: false },
+    })),
+  };
+  if (option.legend) result.legend = list(option.legend).map(legend => ({ type: 'scroll', ...legend, textStyle: { ...legend.textStyle, color: colors.muted } }));
+  if (option.xAxis) result.xAxis = axis(option.xAxis);
+  if (option.yAxis) result.yAxis = axis(option.yAxis);
+  if (option.radar) result.radar = list(option.radar).map(radar => ({ ...radar, axisName: { ...radar.axisName, color: colors.muted } }));
+  if (option.visualMap) result.visualMap = list(option.visualMap).map(map => ({ ...map, textStyle: { ...map.textStyle, color: colors.muted } }));
+  if (!option.dataZoom) {
+    for (const dimension of ['xAxis', 'yAxis']) {
+      const count = (item: any) => item.data?.length || Math.max(0, ...result.series.map((s: any) => s.data?.length || 0));
+      const index = list(option[dimension]).findIndex(item => (item.type === 'category' || item.type === 'time') && count(item) > (viewportItems || 12));
+      if (index < 0) continue;
+      const vertical = dimension === 'yAxis', target = { [vertical ? 'yAxisIndex' : 'xAxisIndex']: index };
+      const end = viewportItems && viewportItems > 1 ? Math.min(100, (viewportItems - 1) / (count(list(option[dimension])[index]) - 1) * 100) : 100;
+      result.dataZoom = [
+        { id: 'costhub-pan', type: 'inside', ...target, start: 0, end, filterMode: 'none', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false, preventDefaultMouseMove: false },
+        { id: 'costhub-range', type: 'slider', ...target, filterMode: 'none', start: 0, end, ...(vertical ? { right: 4, width: 16 } : { bottom: list(option.legend).some(legend => legend.bottom != null && legend.top == null) ? 28 : 4, height: 18 }), textStyle: { color: colors.muted }, borderColor: colors.line, fillerColor: 'rgba(70,120,237,.12)', handleSize: '100%', showDetail: false },
+      ];
+      if (!Array.isArray(option.grid)) {
+        const side = vertical ? 'right' : 'bottom';
+        result.grid = { ...option.grid, [side]: (typeof option.grid?.[side] === 'number' ? option.grid[side] : 40) + 28 };
+      }
+      break;
+    }
+  }
+  return result;
+}
+
+type ChartRow = { series: string; name: string; value: any; key: string; rate: boolean; event: any };
+export function chartDataRows(option: any): ChartRow[] {
+  const axes = [...list(option.xAxis), ...list(option.yAxis)];
+  const category = axes.find(axis => axis.type === 'category' || (axis.type == null && axis.data))?.data || [];
+  const indicators = list(option.radar)[0]?.indicator || [];
+  return list(option.series).flatMap((series, seriesIndex) => {
+    // ECharts assigns tree data indexes in preorder, with its synthetic root at index 0.
+    if (series.type === 'treemap') {
+      let index = 0;
+      const visit = (nodes: any[], parent = ''): ChartRow[] => nodes.flatMap(data => {
+        const dataIndex = ++index, name = parent ? `${parent} / ${data.name}` : String(data.name);
+        const event = { componentType: 'series', seriesType: series.type, seriesIndex, seriesName: series.name || '', dataIndex, data, value: data.value, name };
+        return [{ series: data.children ? '分组小计' : String(series.name || '数值'), name, value: data.value, key: 'value', rate: true, event }, ...visit(data.children || [], name)];
+      });
+      return visit(series.data || []);
+    }
+    return (series.data || []).flatMap((data: any, dataIndex: number) => {
+    const value = data && typeof data === 'object' && !Array.isArray(data) ? data.value : data;
+    const name = String(data?.name ?? category[dataIndex] ?? (Array.isArray(value) ? value[0] : dataIndex + 1));
+    const event = { componentType: 'series', seriesType: series.type, seriesIndex, seriesName: series.name || '', dataIndex, data, value, name };
+    if (Array.isArray(data?.costhubReadings)) return data.costhubReadings.map((r: any) => ({ series: r.label, name: series.type === 'scatter' ? `${series.name} / ${name}` : name, value: r.value, key: r.key, rate: r.rate !== false, event }));
+    return series.type === 'radar' && Array.isArray(value)
+      ? value.map((v: unknown, index: number) => ({ series: name, name: String(indicators[index]?.name ?? index + 1), value: v, key: String(indicators[index]?.name ?? index + 1), rate: false, event }))
+      : [{ series: String(series.name || '数值'), name, value, key: String(seriesIndex), rate: true, event }];
+    });
+  });
+}
+
+export type ChartPoint = { seriesIndex: number; dataIndex: number };
+export function chartPointReadout(rows: ReturnType<typeof chartDataRows>, point: ChartPoint) {
+  const first = rows.find(row => row.event.seriesIndex === point.seriesIndex && row.event.dataIndex === point.dataIndex);
+  if (!first) return null;
+  const independent = ['radar', 'pie', 'scatter', 'heatmap', 'treemap', 'boxplot', 'custom'].includes(first.event.seriesType);
+  return { title: first.event.seriesType === 'scatter' ? first.name : first.event.name, rows: rows.filter(row => row.event.dataIndex === point.dataIndex && (!independent || row.event.seriesIndex === point.seriesIndex))
+    .map(row => ({ ...row, label: first.event.seriesType === 'radar' ? row.name : row.series })) };
+}
+
+export function chartPointDifference(a: NonNullable<ReturnType<typeof chartPointReadout>>, b: NonNullable<ReturnType<typeof chartPointReadout>>) {
+  return a.rows.map(row => {
+    const other = b.rows.find(next => next.key === row.key);
+    const known = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+    const from = row.value ?? null, to = other?.value ?? null;
+    const difference = known(from) && known(to) ? to - from : null;
+    const delta = known(difference) ? difference : null;
+    const percentage = delta !== null && known(from) && from > 0 && row.rate && other?.rate ? delta / from * 100 : null;
+    return { label: row.label, from, to, delta, rate: known(percentage) ? percentage : null };
+  });
+}

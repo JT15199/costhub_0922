@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const store = vi.hoisted(() => ({ events: [] as any[] }));
+const store = vi.hoisted(() => ({ events: [] as any[], messages: [] as any[] }));
 vi.mock('../db', () => ({
   getDb: async () => ({
     execute: async (sql: string, args: any[]) => {
@@ -25,7 +25,7 @@ vi.mock('../db', () => ({
         return store.events.filter(event => event.session_id === args[0] && event.event_type === args[1]).sort((a, b) => a.id - b.id);
       }
       if (sql.includes('SELECT id, event_type, payload_json')) return store.events.filter(event => event.session_id === args[0]);
-      if (sql.includes('SELECT id, role, content, created_at')) return [];
+      if (sql.includes('SELECT id, role, content')) return store.messages.filter(message => message.session_id === args[0] && (!sql.includes('AND id=?') || message.id === args[1]));
       if (sql.includes('SELECT pi_state_json')) return [{ pi_state_json: '' }];
       return [];
     },
@@ -35,6 +35,16 @@ vi.mock('../db', () => ({
 import { appendPiMessage, loadGatewayTraceEvents, loadPiSourceMessages, readSessionEvidence, searchSessionHistory } from '../aiPanelChat';
 
 describe('生产 Pi 原始消息持久化路径', () => {
+  it('finds original DSH tool artifacts with an actual matching preview and rejects another session reference', async () => {
+    store.messages = [{ id: 81, session_id: 80, role: 'assistant', content: '核对完成', artifacts_json: JSON.stringify({ prefix: 'a'.repeat(900), price: 14.09375, quantity: 0.333333333, source: 'DSH-ORIGINAL-ROW' }) }, { id: 82, session_id: 81, content: 'DSH-ORIGINAL-ROW other session' }];
+    const found = await searchSessionHistory(80, 'DSH-ORIGINAL-ROW');
+    expect(found.matches).toHaveLength(1);
+    expect(found.matches[0]).toMatchObject({ reference: 'message:81', preview: expect.stringContaining('DSH-ORIGINAL-ROW') });
+    const original = await readSessionEvidence(80, 'message:81');
+    expect(JSON.parse(original.row.artifacts_json)).toMatchObject({ price: 14.09375, quantity: 0.333333333 });
+    expect(await readSessionEvidence(80, 'message:82')).toMatchObject({ ok: false });
+    store.messages = [];
+  });
   it('追加完整工具消息后可通过生产 history search/read 找回唯一证据', async () => {
     const message = { role: 'toolResult', toolCallId: 'call-1', toolName: 'query_project_bom', content: [{ type: 'text', text: 'RAW-UNIQUE-EVIDENCE-20260912' }], details: { rows: [1, 2] } };
     const saved = await appendPiMessage(7, 'run-1', 1, message);

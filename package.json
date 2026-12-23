@@ -20,7 +20,8 @@
     "quality:report": "node tests/quality/run-quality.mjs report",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "pretauri:build": "node tools/dsh-runtime/prepare-embedded-runtime.mjs",
+    "tauri:build": "node tools/dsh-runtime/build-portable.mjs"
   },
   "dependencies": {
     "@ant-design/icons": "^6.2.5",

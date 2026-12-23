@@ -1,3 +1,4 @@
+import { formatMoney } from '../formatMoney';
 // 洞察研判的「本机内部事实」构造（2026-09-21）
 //
 // 用途：留给**本地**研判模型的一段内部数据摘要（涉及项目/模块/用量/单价/金额）。
@@ -20,11 +21,12 @@ export interface InsightProjectRow {
   line_cost?: number | string | null;
 }
 
-const num = (value: unknown): number => {
+const num = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === '') return null;
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
+  return Number.isFinite(parsed) ? parsed : null;
 };
-const money = (value: number): string => (Math.round(value * 100) / 100).toFixed(2);
+const money = (value: number): string => formatMoney(value);
 const text = (value: unknown): string => String(value ?? '').trim();
 
 /**
@@ -38,24 +40,30 @@ export function buildInsightLocalContext(rows: InsightProjectRow[] | null | unde
 
   let totalLineCost = 0;
   let totalQuantity = 0;
+  let pricedRows = 0;
   const projects = new Set<string>();
   for (const row of list) {
-    totalLineCost += num(row.line_cost);
-    totalQuantity += num(row.quantity) || 1;
+    const lineCost = num(row.line_cost);
+    const quantity = num(row.quantity);
+    if (lineCost !== null && quantity !== null && quantity > 0) {
+      totalLineCost += lineCost;
+      totalQuantity += quantity;
+      pricedRows++;
+    }
     const project = text(row.project_code) || text(row.project_name);
     if (project) projects.add(project);
   }
-  const weightedUnit = totalQuantity > 0 ? totalLineCost / totalQuantity : 0;
+  const weightedUnit = totalQuantity > 0 ? totalLineCost / totalQuantity : null;
 
-  const sorted = [...list].sort((a, b) => num(b.line_cost) - num(a.line_cost));
+  const sorted = [...list].sort((a, b) => (num(b.line_cost) ?? -1) - (num(a.line_cost) ?? -1));
   const shown = sorted.slice(0, maxRows);
   const lines = shown.map(row => {
     const bits = [
       text(row.project_code) || text(row.project_name) || '未命名项目',
       text(row.module_name) ? `模块 ${text(row.module_name)}` : '',
-      `用量 ${num(row.quantity) || 1}`,
-      `单价 ¥${money(num(row.unit_cost))}`,
-      `金额 ¥${money(num(row.line_cost))}`,
+      `用量 ${num(row.quantity) ?? '待补'}`,
+      `单价 ${num(row.unit_cost) === null ? '待补证据' : `¥${money(num(row.unit_cost)!)}`}`,
+      `金额 ${num(row.line_cost) === null ? '待补证据' : `¥${money(num(row.line_cost)!)}`}`,
       text(row.part_model) ? `本机型号 ${text(row.part_model)}` : '',
     ].filter(Boolean);
     return '· ' + bits.join(' · ');
@@ -63,7 +71,9 @@ export function buildInsightLocalContext(rows: InsightProjectRow[] | null | unde
 
   const head = [
     `该物料在本机共命中 ${list.length} 条项目用量记录，覆盖 ${projects.size} 个项目。`,
-    `合计用量 ${totalQuantity}，合计金额 ¥${money(totalLineCost)}，加权平均单价 ¥${money(weightedUnit)}。`,
+    pricedRows === list.length
+      ? `合计用量 ${totalQuantity}，合计金额 ¥${money(totalLineCost)}，加权平均单价 ¥${money(weightedUnit!)}。`
+      : `仅 ${pricedRows}/${list.length} 条记录有完整单价与数量；缺失记录不得按零计入。${pricedRows ? `已知部分金额 ¥${money(totalLineCost)}，不能代表全部敞口。` : '总金额与均价待补证据。'}`,
   ];
   const tail = sorted.length > shown.length ? [`（明细按金额从大到小，仅列前 ${shown.length} 条；聚合值仍为全量）`] : [];
   return [...head, ...lines, ...tail].join('\n');

@@ -8,16 +8,15 @@
 import { getProjects, getProjectBOMs, getSetting, setSetting, getInsights } from './db';
 import { getAdvisorInsights } from './db/advisor';
 import { getThinkLogs, saveThinkLog } from './db/think';
-import { requestCloudConfirm } from './cloudConfirm';
 import { bomExtendedCostStrict } from './ai/contracts';
 
 export interface AutoThinkResult { topic: string; logId: number; rounds: number; clouds: number; }
 
 // 本轮数据概览（模型自主探索的起点；纯本地规则收集，失败不阻断）
-export async function buildThinkOverview(): Promise<string> {
+export async function buildThinkOverview(includeHistory = true): Promise<string> {
   const lines: string[] = [];
   // 阶段②长期记忆注入（2026-08-18）：跨会话记住此前结论/用户处理，避免重复分析同一话题
-  try {
+  if (includeHistory) try {
     const { getMemoryContext } = await import('./db/memory');
     const mem = await getMemoryContext(5);
     if (mem) lines.push('【长期记忆（此前分析，勿重复同一话题；可延伸或引用）】\n' + mem);
@@ -28,7 +27,7 @@ export async function buildThinkOverview(): Promise<string> {
     const goals = await getActiveGoals();
     if (goals.length > 0) {
       lines.push('【用户目标（优先围绕这些分析）】');
-      goals.slice(0, 3).forEach((g: any) => lines.push('- ' + g.text + (g.linked_project ? '（项目 ' + g.linked_project + '）' : '') + (g.progress ? '；已推进：' + g.progress.split('\n').pop() : '')));
+      goals.slice(0, 3).forEach((g: any) => lines.push('- ' + g.text + (g.linked_project ? '（项目 ' + g.linked_project + '）' : '') + (includeHistory && g.progress ? '；已推进：' + g.progress.split('\n').pop() : '')));
     }
   } catch { /* 目标读取失败不阻断 */ }
   try {
@@ -89,12 +88,12 @@ export async function buildThinkOverview(): Promise<string> {
       if (gaps.length) lines.push('跨项目价差：' + gaps.slice(0, 4).join('、') + '（值得议价核实）');
     } catch { /* 忽略 */ }
   } catch { lines.push('项目数据读取失败。'); }
-  try {
+  if (includeHistory) try {
     const ins = await getInsights();
     const unread = ins.filter((i: any) => i.status === 'unread');
     if (unread.length > 0) lines.push('报价情报：' + unread.length + ' 个模块有待处理差异情报。');
   } catch { /* 忽略 */ }
-  try {
+  if (includeHistory) try {
     const adv = await getAdvisorInsights('open');
     if (adv.length > 0) lines.push('自主建议：' + adv.length + ' 条待处理机会/风险点。');
   } catch { /* 忽略 */ }
@@ -109,8 +108,12 @@ export async function runAutoThink(opts?: {
   approveCloud?: (call: any) => Promise<boolean>;
   maxRounds?: number;
   force?: boolean; // 手动触发时跳过【数据无变化】去重
+  signal?: AbortSignal;
 }): Promise<AutoThinkResult | null> {
+  let activeLogId: number | undefined;
+  let activeOverview = '';
   try {
+    if (opts?.signal?.aborted) return null;
     const model = await getSetting('local_ai_model', '');
     if (!model) return null;
     const base = (await getSetting('local_ai_base_url', 'http://localhost:11434')).replace(/\/$/, '');
@@ -119,7 +122,10 @@ export async function runAutoThink(opts?: {
       const last = await getThinkLogs(1);
       if (last[0] && last[0].status === 'running') return null; // 有未完成的一轮
     } catch { /* 忽略 */ }
-    const overview = await buildThinkOverview();
+    // 自己生成的记忆、进度和未读计数不属于业务数据变化。
+    const overview = await buildThinkOverview(false);
+    activeOverview = overview;
+    if (opts?.signal?.aborted) return null;
     // ⚠️ 轮间去重（2026-08-17）：数据概览指纹无变化 → 不重复思考（复用上轮结论）
     const { hashString } = await import('./dailyBrief');
     const ovHash = hashString(overview);
@@ -136,62 +142,79 @@ export async function runAutoThink(opts?: {
     const { buildThinkSystemPrompt, runThinkLoop, cleanProtocolText } = await import('./thinkEngine');
     const { getActiveGoals, appendGoalProgress } = await import('./db/goals');
     const activeGoals = await getActiveGoals();
+    let memoryContext = '';
+    try { memoryContext = await (await import('./db/memory')).getMemoryContext(5); } catch { /* 记忆不可用不阻断 */ }
+    if (opts?.signal?.aborted) return null;
     const sysPrompt = buildThinkSystemPrompt(listTools().map(t => t.name)) +
+      (memoryContext ? '\n【此前分析和用户处理，勿重复同一话题】\n' + memoryContext : '') +
       (activeGoals.length > 0
-        ? '\n【当前目标】用户下达了目标：' + activeGoals.slice(0, 3).map((g: any) => '「' + g.text + '」' + (g.linked_project ? '(' + g.linked_project + ')' : '')).join('、') + '。请优先围绕这些目标做深入分析，结论要直接回应目标。'
+        ? '\n【当前目标】用户下达了目标：' + activeGoals.slice(0, 3).map((g: any) => '「' + g.text + '」' + (g.linked_project ? '(' + g.linked_project + ')' : '') + (g.progress ? '（已有进度：' + g.progress.split('\n').pop() + '）' : '')).join('、') + '。请优先围绕这些目标做深入分析，结论要直接回应目标。'
         : '') +
       '\n【任务】你现在是后台成本分析员：聚焦 1-2 个最关键的分析方向深挖到底（候选：目标达成差距核实 / 模块成本结构与关键依赖 / 跨项目同模块价差与议价机会 / 大额物料供应商集中度 / 成本异常数字核实），' +
       '先选定方向再逐个调用本地工具核实（每个判断都要有数据支撑，交叉验证后再下结论）；只有本地数据无法回答的公开行情，才可申请受控云端并等待审查/审批；' +
       '最后输出一段 200-400 字的分析结论：①发现（事实+数字依据）②判断（机会/风险/正常）③建议行动（具体到项目/物料）。没有值得深挖的就说明并结束。';
     const logId = await saveThinkLog({ status: 'running', topic: '', overview, thoughts: '', tools_json: '[]', clouds_json: '[]', conclusion: '', started_at: '' });
+    activeLogId = logId;
+    const runId = `auto-think:${logId}`;
+    const cloudApprovalContext = () => {
+      return { sourceType: 'background_task' as const, runId, messageId: runId, requestId: crypto.randomUUID(), signal: opts?.signal };
+    };
     opts?.onEvent?.({ kind: 'start', logId });
     const thoughts: string[] = [];
     const toolsRec: any[] = [];
     const cloudsRec: any[] = [];
     let curThought = '';
     const { finalText, rounds, clouds } = await runThinkLoop({
+      signal: opts?.signal,
       baseUrl: base,
       model,
       systemPrompt: sysPrompt,
       userContent: overview,
       localTools: listTools(),
       executeTool: async (id, args) => {
+        if (opts?.signal?.aborted) return { ok: false, text: '后台分析已停止' };
         const { executeTool } = await import('./aiTools');
         return executeTool(id, args);
       },
-      approveCloud: async (call) => {
-        // 阶段④路由留痕（2026-08-18）：记录每次云端申请的路由原因，审计可见
-        let routeReason = '模型申请外部信息';
-        try {
-          const { decideCloudRoute } = await import('./aiRouter');
-          routeReason = decideCloudRoute(call).reason;
-        } catch { /* 忽略 */ }
-        opts?.onEvent?.({ kind: 'cloud_request', call, routeReason });
-        const { getSearchApprovalEndpoint } = await import('./trendService');
-        const { PUBLIC_TREND_QUESTION } = await import('./trendService');
-        return requestCloudConfirm({ material: call.material_name, category: call.category || '', question: PUBLIC_TREND_QUESTION, requestUrl: await getSearchApprovalEndpoint(), sourceType: 'background_task', requirementKind: 'background_insight', requirementTitle: '智能巡检洞察 · ' + String(call.material_name || '') });
-      },
       runCloud: async (call) => {
-        const { agentSearchLoop } = await import('./trendService');
+        if (opts?.signal?.aborted) throw new Error('后台分析已停止');
+        const { agentSearchLoop, PUBLIC_TREND_QUESTION } = await import('./trendService');
         // ⚠️ 云端去重（2026-08-17）：同一物料 7 天内已洞察 → 复用 ai_bridge_logs 结论，不重复烧云端
+        let bridgeKey: string | undefined;
         try {
-          const { materialKey, getRecentBridgeLog, saveBridgeLog } = await import('./db/advisor');
-          const key = materialKey(call.material_name, call.category || '');
-          const recent = await getRecentBridgeLog(key, 7);
+          const { materialKey, getRecentBridgeLog } = await import('./db/advisor');
+          bridgeKey = materialKey(call.material_name, call.category || '');
+          const recent = await getRecentBridgeLog(bridgeKey, 7);
           if (recent && recent.cloud_result) {
             try {
               const cached = JSON.parse(recent.cloud_result);
               return { ...cached, reused: true };
             } catch { /* 解析失败走实时查询 */ }
           }
-          const r = await agentSearchLoop(call.material_name, call.category || '', 'price-trend');
+        } catch { /* 缓存读取失败不阻断唯一的受控查询 */ }
+        // 审批只由 agentSearchLoop 按实际搜索请求/载荷发起；拒绝或取消不得落入缓存兜底重试。
+        let routeReason = '模型申请外部信息';
+        try {
+          const { decideCloudRoute } = await import('./aiRouter');
+          routeReason = decideCloudRoute(call).reason;
+        } catch { /* 忽略 */ }
+        opts?.onEvent?.({ kind: 'cloud_request', call, routeReason });
+        const result = await agentSearchLoop(
+          call.material_name,
+          call.category || '',
+          'price-trend',
+          undefined,
+          undefined,
+          cloudApprovalContext(),
+          String(call.question || PUBLIC_TREND_QUESTION),
+        );
+        if (bridgeKey) {
           try {
-            await saveBridgeLog({ material_key: key, material_name: call.material_name, category: call.category || '', question: call.question || '', cloud_result: JSON.stringify(r), cloud_prompt: '', local_result: '', verdict: '', reused: 0 });
+            const { saveBridgeLog } = await import('./db/advisor');
+            await saveBridgeLog({ material_key: bridgeKey, material_name: call.material_name, category: call.category || '', question: call.question || '', cloud_result: JSON.stringify(result), cloud_prompt: '', local_result: '', verdict: '', reused: 0 });
           } catch { /* 存档失败忽略 */ }
-          return r;
-        } catch {
-          return agentSearchLoop(call.material_name, call.category || '', 'price-trend');
         }
+        return result;
       },
       onEvent: {
         onRoundStart: (round) => { curThought = ''; thoughts.push(''); opts?.onEvent?.({ kind: 'round', round }); },
@@ -202,6 +225,10 @@ export async function runAutoThink(opts?: {
       },
       maxRounds: opts?.maxRounds ?? 6,
     });
+    if (opts?.signal?.aborted) {
+      await saveThinkLog({ id: logId, status: 'error', topic: '前台对话已开始', overview, thoughts: '', tools_json: JSON.stringify(toolsRec), clouds_json: JSON.stringify(cloudsRec), conclusion: '后台分析已停止，未生成结论。', finished_at: new Date().toLocaleString('zh-CN', { hour12: false }) });
+      return null;
+    }
     // 主题：取结论第一句做标题（先清理协议标记）
     const cleanConcl = cleanProtocolText(finalText || '');
     const firstLine = cleanConcl.split('\n').find((l: string) => l.trim().length > 4) || '自主分析';
@@ -235,6 +262,11 @@ export async function runAutoThink(opts?: {
     opts?.onEvent?.({ kind: 'done', topic, conclusion: finalText + verifiedNote, rounds, clouds: clouds.length });
     return { topic, logId, rounds, clouds: clouds.length };
   } catch (e: any) {
+    if (activeLogId) {
+      const stopped = !!opts?.signal?.aborted;
+      await saveThinkLog({ id: activeLogId, status: 'error', topic: stopped ? '前台对话已开始' : '后台分析失败', overview: activeOverview, thoughts: '', tools_json: '[]', clouds_json: '[]', conclusion: stopped ? '后台分析已停止，未生成结论。' : `后台分析失败：${String(e?.message || e).slice(0, 200)}`, finished_at: new Date().toLocaleString('zh-CN', { hour12: false }) }).catch(() => {});
+    }
+    if (opts?.signal?.aborted) return null;
     opts?.onEvent?.({ kind: 'error', error: String(e?.message || e).slice(0, 300) });
     return null;
   }

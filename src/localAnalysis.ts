@@ -33,9 +33,11 @@ export async function localModelStatus(): Promise<LocalModelStatus> {
     : status.reason === 'no-model'
       ? '未选择本地模型：请到 设置 → 本地 AI 选择模型'
       : status.reason === 'model-missing'
-        ? `本地模型「${status.model}」未下载：请到 设置 → 本地 AI 拉取或换一个已下载的模型`
+        ? status.backend !== 'ollama'
+          ? `本地 API 未提供模型「${status.model}」：请核对服务器模型 ID，或在设置中重新选择`
+          : `本地模型「${status.model}」未下载：请到 设置 → 本地 AI 拉取或换一个已下载的模型`
         : status.reason === 'offline'
-          ? '本地模型服务未运行（Ollama / llama.cpp 未启动）'
+          ? `${status.backend !== 'ollama' ? '本地 API' : 'Ollama'} 未连接：请检查服务地址和启动状态`
           : '本地模型状态未知';
   return { ...status, ready: status.connected, message };
 }
@@ -56,7 +58,7 @@ export interface LocalTextOptions {
 export async function collectLocalText(system: string, user: string, options: LocalTextOptions = {}): Promise<string> {
   const status = await localModelStatus();
   if (!status.ready) throw Object.assign(new Error(status.message), { name: 'LocalModelUnavailableError' });
-  const base = status.baseUrl || (await getSetting('local_ai_base_url', (await getLocalBackend()) === 'llama.cpp' ? DEFAULT_LLAMA_BASE : DEFAULT_OLLAMA_BASE));
+  const base = status.baseUrl || (await getSetting('local_ai_base_url', (await getLocalBackend()) !== 'ollama' ? DEFAULT_LLAMA_BASE : DEFAULT_OLLAMA_BASE));
   let buffer = '';
   let lastOutputAt = Date.now();
   const noOutputMs = options.noOutputMs ?? LOCAL_NO_OUTPUT_TIMEOUT_MS;

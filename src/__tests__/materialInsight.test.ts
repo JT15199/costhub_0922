@@ -3,7 +3,6 @@ import {
   buildDecompositionContributionData,
   buildDirectTrendChartData,
   buildInsightHistoryChartData,
-  buildSimulatedTrendChartData,
   filterMaterialInsightSubjects,
   filterInsightTreeNodes,
   getMaterialInsightModeMeta,
@@ -15,13 +14,20 @@ import {
   parseMaterialInsightResult,
   resolveMaterialInsightMode,
   safeHttpUrl,
-  shouldUseSimulatedTrend,
   suggestMaterialInsightMode,
 } from '../materialInsight';
 import { executeWithSqliteRetry, isSqliteLockedError } from '../db/core';
 import { getMaterialInsightDeleteIds, groupMaterialInsightRows } from '../db/trend';
 
 describe('material insight parent grouping', () => {
+  it('同批价格判断不被稍后落库的工艺置信度覆盖，新批次也不会借用旧价格',()=>{
+    const item={id:7,query_category:'HDI PCB板',category_type:'直接查询',source_type:'quick'};
+    const price={id:1,trend_item_id:7,query_time:'2026-12-01 12:30:00.120',skill_used:'price-trend',confidence_level:'中'};
+    const process={...price,id:2,skill_used:'supply-chain',confidence_level:'低'};
+    expect(groupMaterialInsightRows([item],[],[price,process])[0].latestSnapshot).toEqual(price);
+    const newer={...process,id:3,query_time:'2026-12-02 10:20:00.120'};
+    expect(groupMaterialInsightRows([item],[],[price,process,newer])[0].latestSnapshot).toEqual(newer);
+  });
   it('keeps child trend items out of the parent list and preserves their snapshots in the tree', () => {
     const subjects = groupMaterialInsightRows(
       [
@@ -166,9 +172,6 @@ describe('material insight entry and selection rules', () => {
       { id: 1, magnitude_min: 1, magnitude_max: 2 },
       { id: 2, magnitude_min: 2, magnitude_max: 4 },
     ]).kind).toBe('range');
-    expect(shouldUseSimulatedTrend({ kind: 'insufficient', reason: 'none' })).toBe(true);
-    expect(shouldUseSimulatedTrend({ kind: 'single', point: { id: 1, time: '', value: 1, min: 1, max: 1, direction: '', confidence: '', sourceType: '', reference: '' } })).toBe(true);
-    expect(shouldUseSimulatedTrend({ kind: 'points', points: [] })).toBe(false);
   });
 
   it('accepts only HTTP and HTTPS source URLs', () => {
@@ -178,7 +181,7 @@ describe('material insight entry and selection rules', () => {
     expect(safeHttpUrl('javascript:alert(1)')).toBe('');
   });
 
-  it('keeps every snapshot in direction history and simulates a deterministic non-price trend when needed', () => {
+  it('keeps every snapshot in direction history without inventing a price series', () => {
     const snapshots = [
       { id: 1, query_time: '2026-08-01', direction: '下降', confidence_level: '高' },
       { id: 2, query_time: '2026-08-02', direction: '震荡', confidence_level: '中' },
@@ -188,7 +191,6 @@ describe('material insight entry and selection rules', () => {
     ];
     expect(buildInsightHistoryChartData(snapshots)).toHaveLength(5);
     expect(buildInsightHistoryChartData(snapshots).map(point => point.score)).toEqual([-1, 0, 0, 1, 0]);
-    expect(buildSimulatedTrendChartData(snapshots).map(point => point.value)).toEqual([96, 95.4, 96.4, 98.9, 98.9]);
   });
 
   it('recovers persisted structured JSON and preserves legacy snapshots', () => {

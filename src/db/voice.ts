@@ -4,7 +4,7 @@ import { getDb } from './core';
 const text = (value: unknown) => String(value ?? '').trim();
 
 let ensured = false;
-async function ensureVoiceTables() {
+export async function ensureVoiceTables() {
   if (ensured) return;
   const d = await getDb();
   try {

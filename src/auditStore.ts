@@ -35,9 +35,11 @@ async function ensureAuditTable() {
     try { await d.execute("ALTER TABLE audit_findings ADD COLUMN suggestion TEXT DEFAULT ''"); } catch { /* 已有 */ }
 }
 
-export async function getAuditFindings(): Promise<AuditFinding[]> {
+export async function getAuditFindings(includeDismissed = false): Promise<AuditFinding[]> {
   await ensureAuditTable();
-  return (await getDb()).select<AuditFinding[]>('SELECT * FROM audit_findings WHERE status != ? ORDER BY id DESC', ['dismissed']);
+  return (await getDb()).select<AuditFinding[]>(
+    includeDismissed ? 'SELECT * FROM audit_findings ORDER BY id DESC' : 'SELECT * FROM audit_findings WHERE status != ? ORDER BY id DESC',
+    includeDismissed ? [] : ['dismissed']);
 }
 
 export async function getUnreadAuditCount(): Promise<number> {
@@ -46,7 +48,40 @@ export async function getUnreadAuditCount(): Promise<number> {
   return r[0]?.c || 0;
 }
 
-// 全量替换巡检结果（内容变化才更新，保持已读状态；与 part_insights 的 upsert 语义一致）
+// 项目代号保留数字；只消除金额、比例等展示数字，避免 P1/P2 被合并。
+export function normalizeFindingTitle(title: string): string {
+  return String(title || '').normalize('NFKC')
+    .replace(/[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*|\d+(?:\.\d+)?/gi, token => /^\d/.test(token) ? '' : token)
+    .replace(/[¥￥%％·×xX()（）:：,，。.、+±\-[\]"'「」\s]/g, '').toLowerCase();
+}
+
+const scopePattern = /\b[a-z][a-z0-9_-]*\d[a-z0-9_-]*\b|\bpart:\d+\b/gi;
+const findingScopes = (text: string) => [...new Set((text.normalize('NFKC').match(scopePattern) || []).map(code => code.toLowerCase()))].sort();
+
+// ponytail: 复用标题规则覆盖常见换说法；实际误报增多时按业务类型固化问题键。
+export function isDuplicateFinding(title: string, existing: { title: string; detail?: string; objects?: string }[], objects = ''): boolean {
+  const normalized = normalizeFindingTitle(title.normalize('NFKC').replace(scopePattern, ''));
+  if (normalized.length < 4) return false;
+  const subject = findingScopes(title + ' ' + objects);
+  for (const prior of existing) {
+    const priorSubject = findingScopes(prior.title + ' ' + (prior.objects || ''));
+    if (subject.length && priorSubject.length && !subject.some(code => priorSubject.includes(code))) continue;
+    const other = normalizeFindingTitle(prior.title.normalize('NFKC').replace(scopePattern, ''));
+    if (other.length < 4) continue;
+    if (normalized === other || normalized.includes(other) || other.includes(normalized)) return true;
+    for (let i = 0; other.length >= 6 && i + 4 <= other.length; i++) {
+      if (normalized.includes(other.slice(i, i + 4))) return true;
+    }
+    for (const quoted of prior.title.match(/「([^」]+)」/g) || []) {
+      const entity = quoted.slice(1, -1);
+      // 同一模块可同时有价格和供应问题；仅提到模块名称不足以证明重复。
+      if (entity.length >= 2 && title.includes(entity) && /价格|成本|均值|报价/.test(title) && /价格|成本|均值|报价/.test(prior.title)) return true;
+    }
+  }
+  return false;
+}
+
+// 全量替换巡检结果：人工处理状态不被后台旧快照覆盖，忽略历史仍用于去重。
 export async function replaceAuditFindings(findings: Omit<AuditFinding, 'id' | 'created_at'>[]): Promise<number> {
   await ensureAuditTable();
   const d = await getDb();
@@ -54,35 +89,20 @@ export async function replaceAuditFindings(findings: Omit<AuditFinding, 'id' | '
   try {
     await d.execute("UPDATE audit_findings SET status='dismissed' WHERE status='read' AND created_at < datetime('now','localtime','-7 days')");
   } catch { /* 忽略 */ }
-  const old = await d.select<{ id: number; type: string; title: string; detail: string; objects: string; status: string }[]>('SELECT id, type, title, detail, objects, status FROM audit_findings');
-  // 稳定键（2026-08-18 修复"已读还反复弹出"）：
-  //  · 规则发现 → 类型 + 涉及对象（objects 是规则生成，稳定）
-  //  · AI 发现 → 类型 + 归一化标题（objects 是模型自由输出会漂移，如 ["M270"] vs ["M270","电源"] vs []，
-  //    导致已读条目匹配不上被当新发现重新插入 unread；改用去数字/金额/标点的标题骨架，数字微变/objects 漂移都保持原状态）
-  const normalizeStableTitle = (t: string) => String(t || '')
-    .replace(/\d+(?:\.\d+)?/g, '')
-    .replace(/[¥￥%％·×xX()（）:：,，。.、+±\-\[\]"'「」]/g, '')
-    .replace(/\s+/g, '')
-    .toLowerCase();
+  const old = await d.select<(AuditFinding & { id: number })[]>('SELECT * FROM audit_findings ORDER BY id');
   const stableKey = (f: any) => {
     const t = String(f.type || '');
     return t === 'ai_insight'
-      ? t + '|' + normalizeStableTitle(String(f.title || ''))
+      ? t + '|' + JSON.stringify(findingScopes(f.title + ' ' + (f.objects || ''))) + '|' + normalizeFindingTitle(String(f.title || ''))
       : t + '|' + String(f.objects || '[]');
   };
   const newKeys = new Set(findings.map(stableKey));
-  const statusMap: Record<number, string> = {};
-  old.forEach(o => {
-    if (!newKeys.has(stableKey(o))) {
-      // 不再发现 → 隐藏；⚠️ AI 发现例外（2026-08-18 修复"反复弹出"）：AI 层被指纹跳过/换角度时旧发现不在本轮 findings 里，
-      // 若直接 dismiss 会"隐藏→下次重生成"循环；AI 发现保留到用户标记已读（read）/忽略（dismissed）/7 天归档为止
-      statusMap[o.id] = o.type === 'ai_insight' ? o.status : 'dismissed';
-    } else {
-      statusMap[o.id] = o.status; // 同源发现 → 保持原状态（read/dismissed/unread 都不重置）
-    }
-  });
+  const handled = [...old.filter(f => f.status !== 'unread'), ...findings.filter(f => f.source === 'rule')];
   for (const o of old) {
-    await d.execute('UPDATE audit_findings SET status = ? WHERE id = ?', [statusMap[o.id] ?? 'dismissed', o.id]);
+    const redundant = o.source === 'ai' && o.status === 'unread' && isDuplicateFinding(o.title, handled, o.objects);
+    if (redundant || (o.source !== 'ai' && !newKeys.has(stableKey(o)))) {
+      await d.execute("UPDATE audit_findings SET status = 'dismissed' WHERE id = ? AND status = ?", [o.id, o.status]);
+    }
   }
   // 同源但内容变化 → 更新 title/detail（状态保持，不打扰）
   for (const f of findings) {
@@ -94,11 +114,15 @@ export async function replaceAuditFindings(findings: Omit<AuditFinding, 'id' | '
   }
   // 新增（稳定键不存在的）
   let added = 0;
+  const known = [...old, ...findings.filter(f => f.source === 'rule')];
+  const insertedKeys = new Set(old.map(stableKey));
   for (const f of findings) {
-    if (old.some(o => stableKey(o) === stableKey(f))) continue;
+    if (insertedKeys.has(stableKey(f)) || (f.source === 'ai' && isDuplicateFinding(f.title, known, f.objects))) continue;
     await d.execute("INSERT INTO audit_findings (type, level, title, detail, objects, status, source, suggestion, created_at) VALUES (?,?,?,?,?,?,?,?,datetime('now','localtime'))",
       [f.type, f.level, f.title, f.detail, f.objects || '[]', f.status || 'unread', f.source || 'rule', f.suggestion || '']);
     added++;
+    insertedKeys.add(stableKey(f));
+    known.push(f);
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('costhub-audit-changed'));

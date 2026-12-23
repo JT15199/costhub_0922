@@ -29,8 +29,8 @@ function downloadTemplate({ fileName, sheetName, headers, sampleRows, guide }: T
 export function downloadPartsTemplate() {
   downloadTemplate({
     fileName: 'CostHub_器件库导入模板.xlsx', sheetName: '器件导入模板',
-    headers: ['大类', '子类', '分类', '名称', '型号', '成本', '规格', '项目', '备注'],
-    sampleRows: [['硬件类', '显示器件', '面板', '27英寸 QHD 高刷面板', 'BOE-NV270QHM-NY1', 610, '27英寸 / 2560×1440 / 165Hz / IPS', 'CM27QHD165-26', '供应商报价基准；导入后可补充价格历史']],
+    headers: ['大类', '子类', '分类', '名称', '型号', '成本', '价格依据日期', '规格', '项目', '备注'],
+    sampleRows: [['硬件类', '显示器件', '面板', '27英寸 QHD 高刷面板', 'BOE-NV270QHM-NY1', 610, '', '27英寸 / 2560×1440 / 165Hz / IPS', 'CM27QHD165-26', '依据日期填原报价或生效日期（YYYY-MM-DD），未知留空，不填导入日期']],
     guide: [['成本', '填写供应商报价单价，使用数字，不要带 ¥ 符号。'], ['项目', '填写项目代号；多个项目可用逗号分隔。'], ['名称+型号', '同名同型号会复用器件主档，建议保持供应商原文一致。'], ['规格', '写入可检索规格，便于后续物料洞察和报价匹配。']],
   });
 }

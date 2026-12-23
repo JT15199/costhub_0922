@@ -5,7 +5,6 @@
 import { getProjects, getProjectBOMs, getSetting } from './db';
 import { getDb } from './db/core';
 import { materialKey } from './db/advisor';
-import { requestCloudConfirm } from './cloudConfirm';
 import { bomExtendedCostStrict } from './ai/contracts';
 
 // ==================== ① 关键物料识别（纯本地规则，按子类聚合） ====================
@@ -163,7 +162,7 @@ export function buildInsightPlan(
     const plan: InsightPlanItem = {
       aggregate: a,
       action: "insight",
-      reason: "首次识别为关键物料，待自动洞察",
+      reason: "首次识别为关键物料，可手动研究",
       lastAt: last?.time,
       lastDirection: last?.direction,
       lastConfidence: last?.confidence,
@@ -174,7 +173,7 @@ export function buildInsightPlan(
     };
     if (budgetLeft <= 0) {
       plan.action = "wait";
-      plan.reason = "今日云端调用已达预算上限，明日自动继续（可手动洞察）";
+      plan.reason = "今日云端调用已达预算上限，可调整预算后手动研究";
       return plan;
     }
     const lastDate = parseInsightTime(last?.time);
@@ -193,7 +192,7 @@ export function buildInsightPlan(
         return plan;
       }
       plan.action = "insight";
-      plan.reason = "已 " + days + " 天未洞察（周期 " + intervalDays + " 天），触发自动洞察";
+      plan.reason = "已 " + days + " 天未洞察，可手动更新研究";
       return plan;
     }
     return plan;
@@ -299,8 +298,11 @@ export interface AutoInsightResult {
 export async function runAutoInsight(opts?: {
   limit?: number;
   onProgress?: (msg: string) => void;
+  signal?: AbortSignal;
 }): Promise<AutoInsightResult | null> {
+  if (opts?.signal?.aborted) return null;
   const limit = opts?.limit ?? 3;
+  const runId = crypto.randomUUID();
   try {
     const projects = (await getProjects("", "", "")).filter(
       (p: any) => !p.is_deleted && (p.project_type || "") === "在研"
@@ -308,6 +310,7 @@ export async function runAutoInsight(opts?: {
     if (projects.length === 0) return null;
     const bomsByProject: Record<number, any[]> = {};
     for (const p of projects) {
+      if (opts?.signal?.aborted) return null;
       try { bomsByProject[p.id] = await getProjectBOMs(p.id); } catch { bomsByProject[p.id] = []; }
     }
     const aggregates = aggregateMaterials(identifyKeyMaterials(projects, bomsByProject));
@@ -333,32 +336,30 @@ export async function runAutoInsight(opts?: {
     let insights = 0, failed = 0;
 
     for (const item of todo.slice(0, limit)) {
+      if (opts?.signal?.aborted) return null;
       try {
-        // ⚠️ 发送前确认（2026-08-16 起：preview 模式拦截；2026-08-17 重构为非打断式队列，确认后 costhub-insight-request 继续）
-        const { getSearchApprovalEndpoint, PUBLIC_TREND_QUESTION } = await import('./trendService');
-        const ok = await requestCloudConfirm({
-          material: item.aggregate.name,
-          category: item.aggregate.category,
-          question: PUBLIC_TREND_QUESTION,
-          requestUrl: await getSearchApprovalEndpoint(),
-          sourceType: 'background_task',
-          requirementKind: 'background_insight',
-          requirementTitle: '关键物料洞察 · ' + String(item.aggregate.name || ''),
-        });
-        if (!ok) { failed++; continue; }
-        opts?.onProgress?.("关键物料洞察：" + item.aggregate.name + "…"); // 确认放行后才广播任务（被拦截轮次不打扰）
+        opts?.onProgress?.("关键物料洞察：" + item.aggregate.name + "…");
+        const { cloudMaterialInsight: agentSearchLoop } = await import('./trendService');
+        const r = await agentSearchLoop(
+          item.aggregate.name,
+          item.aggregate.category,
+          "price-trend",
+          (msg: string) => opts?.onProgress?.("关键物料洞察：" + item.aggregate.name + " · " + msg),
+          undefined,
+          {
+            sourceType: 'background_task',
+            runId,
+            messageId: `${item.aggregate.category}:${item.aggregate.name}`,
+            requestId: crypto.randomUUID(),
+            signal: opts?.signal,
+          },
+        );
+        if (opts?.signal?.aborted) return null;
         const { saveQuickTrendItem } = await import("./db");
         const trendItemId = await saveQuickTrendItem({
           material_name: item.aggregate.name,
           category_type: item.aggregate.category,
         });
-        const { agentSearchLoop } = await import('./trendService');
-        const r = await agentSearchLoop(
-          item.aggregate.name,
-          item.aggregate.category,
-          "price-trend",
-          (msg: string) => opts?.onProgress?.("关键物料洞察：" + item.aggregate.name + " · " + msg)
-        );
         const { saveTrendSnapshot } = await import("./db");
         await saveTrendSnapshot({
           trend_item_id: trendItemId,
@@ -383,7 +384,7 @@ export async function runAutoInsight(opts?: {
           }
         } catch { /* 来源落库失败不影响洞察本身 */ }
         insights++;
-      } catch { failed++; }
+      } catch { if (opts?.signal?.aborted) return null; failed++; }
     }
     return { planned: plan.length, insights, reused, waiting, failed };
   } catch {

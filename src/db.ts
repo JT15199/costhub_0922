@@ -22,3 +22,5 @@ export * from './db/tender';
 export * from './db/ai';
 export * from './db/artifacts';
 export * from './db/architecture';
+export * from './db/bomOperations';
+export * from './db/bomClassification';

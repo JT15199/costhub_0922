@@ -1,21 +1,20 @@
+import { formatMoney } from '../formatMoney';
+import { Alert, message } from '../uiFeedback';
 import { requestChannel } from '../ai/requestChannel';
 import { useEffect, useState, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { EmojiIcon } from '../iconMap';
 import * as XLSX from 'xlsx';
-import {
-  Button, Space, Alert, message, Spin, Descriptions, Modal, Tag, Empty, Select, Input, Tooltip,
-  Card, Row, Col, Switch, Tabs, Form, Popconfirm, Table, Checkbox, InputNumber, Radio, Slider, Upload,
-} from 'antd';
+import { Button, Space, Spin, Descriptions, Modal, Tag, Empty, Select, Input, Tooltip, Card, Row, Col, Switch, Tabs, Form, Popconfirm, Table, Checkbox, InputNumber, Radio, Slider, Upload } from 'antd';
 import {
   ApiOutlined, CheckCircleOutlined, DeleteOutlined, EditOutlined,
   LinkOutlined, SafetyCertificateOutlined, ThunderboltOutlined,
   PlusOutlined, DragOutlined, CheckOutlined, CloseOutlined, KeyOutlined,
   StopOutlined, HistoryOutlined, SettingOutlined, SearchOutlined, RobotOutlined,
-  BulbOutlined, BookOutlined, RadarChartOutlined, LockOutlined, UserOutlined, DatabaseOutlined, DownloadOutlined, FileTextOutlined, FolderOpenOutlined, QuestionCircleOutlined,
+  BulbOutlined, BookOutlined, RadarChartOutlined, LockOutlined, UserOutlined, DatabaseOutlined, FileTextOutlined, FolderOpenOutlined, QuestionCircleOutlined,
   PictureOutlined,
 } from '@ant-design/icons';
-import { testSearchConnection, testLLMConnection, BUILTIN_SKILLS, loadSkillConfig, saveSkillConfig, getSkill } from '../trendService';
+import { testSearchConnection, testLLMConnection, BUILTIN_SKILLS, loadSkillConfig, saveSkillConfig, getSkill, DEEPSEEK_NATIVE_SEARCH_UNAVAILABLE } from '../trendService';
 import { useTheme } from '../theme/ThemeContext';
 import type { SkillTemplate } from '../trendService';
 import {
@@ -23,8 +22,11 @@ import {
   PRESET_PROVIDERS, updateProviderPriorities, ensurePresetProviders,
   getAllChecklistWithLogs, updateChecklistActive, deleteAnalysisChecklistItem,
   getWriteAuditLogs, getSetting, setSetting } from '../db';
+import DataSafetyPanel from '../components/DataSafetyPanel';
+import RuntimeStoragePanel from '../components/RuntimeStoragePanel';
 import LocalAISecurityStatus from '../components/LocalAISecurityStatus';
 import LocalBackendSettings from '../components/LocalBackendSettings';
+import UserMemorySettings from '../components/UserMemorySettings';
 import CloudPolicyControl from '../components/CloudPolicyControl';
 import { getEvalResults, getRecommendationMetrics } from '../db/ai';
 import { runLocalEvaluation } from '../ai/eval/run';
@@ -42,23 +44,36 @@ const STRENGTH_LABELS: Record<string, string> = {
 };
 
 function InfoTip({ children }: { children: ReactNode }) {
-  return <Tooltip title={children} overlayStyle={{ maxWidth: 460 }}><QuestionCircleOutlined className="settings-info-tip" tabIndex={0} aria-label="查看说明" /></Tooltip>;
+  return <Tooltip title={children} trigger={['hover', 'focus']} overlayStyle={{ maxWidth: 460 }}><QuestionCircleOutlined className="settings-info-tip" tabIndex={0} aria-label="查看说明" /></Tooltip>;
 }
 
-export default function Settings({embedded }: { embedded?: boolean }) {
+function EgressLogDetail({ id }: { id: string }) {
+  const [detail, setDetail] = useState<any>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void import('../db').then(db => db.getOutboundAuditDetail(id)).then(value => { if (active) setDetail(value); }).catch(error => { if (active) setError(String(error?.message || error)); });
+    return () => { active = false; };
+  }, [id]);
+  if (error) return <Alert type="error" message={error} />;
+  if (!detail) return <Spin />;
+  const pre = (value: string) => <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 320, overflow: 'auto', fontSize: 12 }}>{value || '（空）'}</pre>;
+  return <div className="audit-egress-detail">
+    <p>请求：{detail.request_id} · 运行：{detail.run_id || '—'}</p>
+    <b>发出内容（认证凭据隐藏；失败/拦截以发送状态为准）</b>
+    {pre(`${detail.request_method} ${detail.request_url}\n${detail.request_headers}\n\n${detail.request_body}`)}
+    <b>收到内容 · HTTP {detail.http_status || '未知'} · {detail.response_bytes} 字节 · {detail.response_complete ? '完整响应' : '未收全或未收到响应'}</b>
+    {pre(`${detail.response_headers}\n\n${detail.response_body}`)}
+    <p style={{ overflowWrap: 'anywhere' }}>原始响应 SHA-256：{detail.response_hash || '未收到响应'}；正文保存在本机，认证凭据隐藏。</p>
+  </div>;
+}
+
+export default function Settings({embedded, initialSection, initialAuditView }: { embedded?: boolean; initialSection?: 'ai' | 'data' | 'audit'; initialAuditView?: 'local' | 'egress' | 'write' }) {
+  const [auditModal, auditModalHolder] = Modal.useModal();
   // AI 写入记录加载（2026-08-19 防止工具乱改：展示审计留痕 + 撤销）
   const [writeLogs, setWriteLogs] = useState<any[]>([]);
   const loadWriteLogs = async () => { try { setWriteLogs(await getWriteAuditLogs(15)); } catch { } };
   useEffect(() => { loadWriteLogs(); }, []);
-  const undoWrite = async (id: number) => {
-    try {
-      const { undoWriteAudit } = await import('../db');
-      const n = await undoWriteAudit(id);
-      if (n >= 0) { message.success(n > 0 ? '已撤销，删除 ' + n + ' 行' : '已标记撤销'); loadWriteLogs(); }
-      else message.warning(n === -1 ? '该记录无可撤销数据' : '撤销失败');
-    } catch { message.error('撤销失败'); }
-  };
- 
   const { lowFx, setLowFx, backgroundImage, setBackgroundImage, glassOpacity, setGlassOpacity } = useTheme();
   const [loading, setLoading] = useState(true);
   const [testingSearch, setTestingSearch] = useState(false);
@@ -70,8 +85,9 @@ export default function Settings({embedded }: { embedded?: boolean }) {
   const [editingProvider, setEditingProvider] = useState<any>(null);
   const [activeTab, setActiveTab] = useState('search');
   // ====== 左侧导航分类（Claude 风格设置页） ======
-  const [activeSection, setActiveSection] = useState('ai');
-  const [auditView, setAuditView] = useState<'local' | 'egress' | 'write'>('local');
+  const [activeSection, setActiveSection] = useState<string>(initialSection || 'ai');
+  const [auditView, setAuditView] = useState<'local' | 'egress' | 'write'>(initialAuditView || 'local');
+  useEffect(() => { if (initialSection) setActiveSection(initialSection); if (initialAuditView) setAuditView(initialAuditView); }, [initialSection, initialAuditView]);
   const SECTIONS = [
     { key: 'ai', label: '本地 AI', icon: <RobotOutlined />, desc: '本机模型 / 分析记忆' },
     { key: 'skills', label: '分析框架', icon: <RadarChartOutlined />, desc: 'Skill 方法论配置' },
@@ -119,12 +135,9 @@ export default function Settings({embedded }: { embedded?: boolean }) {
   const [recommendationMetrics, setRecommendationMetrics] = useState<any>(null);
   const [evalRunning, setEvalRunning] = useState(false);
   // 模型原生搜索开关（DeepSeek 官方 web_search）
-  const [nativeSearchEnabled, setNativeSearchEnabled] = useState(true);
   const [localSemanticReview, setLocalSemanticReview] = useState(false);
   useEffect(() => { getSetting('ai_local_semantic_review', '0').then(value => setLocalSemanticReview(value === '1')).catch(() => {}); }, []);
   // ====== 数据管理（备份/恢复） ======
-  const [backups, setBackups] = useState<any[]>([]);
-  const [backingUp, setBackingUp] = useState(false);
   // ====== Excel 导出 ======
   const [exportTypes, setExportTypes] = useState<string[]>(['parts']);
   const [exporting, setExporting] = useState(false);
@@ -241,7 +254,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
             { '项目信息': '名称', '': p.name },
             { '项目信息': '类型 / 档位', '': `${p.project_type || ''} / ${p.tier || ''}` },
             { '项目信息': '状态 / 品类', '': `${p.status || ''} / ${p.category || ''}` },
-            { '项目信息': '规格', '': (p.category === '显示器' ? `${p.screen_size || ''} ${p.resolution || ''} ${p.refresh_rate || ''} ${p.panel_type || ''}` : (p.specs || '')).trim() },
+            { '项目信息': '规格', '': [...(p.category === '显示器' ? [p.screen_size, p.resolution, p.refresh_rate, p.panel_type] : []), p.category_specs, p.specs].filter(Boolean).join(' / ') },
             { '项目信息': '平台费率 / 利润率', '': `${p.platform_fee_rate || 0}% / ${p.profit_rate || 0}%` },
           ];
           const ws = XLSX.utils.json_to_sheet([]);
@@ -268,7 +281,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
             ws['!cols'] = cols;
           }
           // 合计行
-          XLSX.utils.sheet_add_aoa(ws, [['BOM 合计(¥)', '', '', '', '', '', '', bomTotal.toFixed(2), '']], { origin: `A${bomStart + 1 + bomRows.length}` });
+          XLSX.utils.sheet_add_aoa(ws, [['BOM 合计(¥)', '', '', '', '', '', '', formatMoney(bomTotal), '']], { origin: `A${bomStart + 1 + bomRows.length}` });
           // ODM 整机报价
           const odmRows = (odmByProject[p.id] || []).map(s => ({
             'ODM 供应商': s.supplier_name, '整机报价(¥)': Number(s.quoted_price || 0),
@@ -376,67 +389,6 @@ export default function Settings({embedded }: { embedded?: boolean }) {
     }
   };
 
-  const loadBackups = async () => {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      setBackups(await invoke<any[]>('list_backups'));
-    } catch { /* 命令不可用时静默 */ }
-  };
-  const handleBackup = async () => {
-    setBackingUp(true);
-    let target: { name: string; path: string } | null = null;
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const { getDb } = await import('../db');
-      target = await invoke<{ name: string; path: string }>('create_backup_target');
-      // VACUUM INTO 由当前 SQLite 连接生成单文件一致性快照，包含尚在 WAL 中的已提交数据。
-      await (await getDb()).execute('VACUUM INTO ?', [target.path]);
-      message.success(`备份成功：${target.name}`);
-      loadBackups();
-    } catch (e: any) {
-      if (target?.name) {
-        const { invoke } = await import('@tauri-apps/api/core');
-        await invoke('delete_backup', { backupName: target.name }).catch(() => undefined);
-      }
-      message.error('备份失败: ' + (e?.message || '未知错误'));
-    } finally {
-      setBackingUp(false);
-    }
-  };
-  const handleRestore = async (name: string) => {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const { closeDbConnections } = await import('../db');
-      await closeDbConnections();
-      const msg = await invoke<string>('restore_database', { backupName: name });
-      message.success(msg);
-      setTimeout(() => window.location.reload(), 1500);
-    } catch (e: any) {
-      message.error('恢复失败: ' + (e?.message || '未知错误'));
-    }
-  };
-  const handleDeleteBackup = async (name: string) => {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('delete_backup', { backupName: name });
-      message.success('已删除备份');
-      loadBackups();
-    } catch (e: any) {
-      message.error('删除失败: ' + (e?.message || '未知错误'));
-    }
-  };
-  useEffect(() => { loadBackups(); }, []);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const db = await (await import('../db')).getDb();
-        const rows = await db.select<any[]>('SELECT value FROM settings WHERE key=?', ['ai_native_search']);
-        setNativeSearchEnabled(rows.length === 0 || rows[0].value !== '0');
-      } catch { }
-    })();
-  }, []);
-
   const loadTokenStats = async () => {
     try {
       const { getTokenUsageStats } = await import('../db');
@@ -477,7 +429,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       await loadEvalMetrics();
       message.success(`本地脱敏评测完成：${result.summary.count} 个样例`);
     } catch (e: any) {
-      message.error('评测失败：' + String(e?.message || e).slice(0, 160));
+      message.error('评测失败：' + String(e?.message || e));
     } finally {
       setEvalRunning(false);
     }
@@ -588,7 +540,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
   };
 
   const loadProviders = async () => {
-    try { setProviders(await getApiProviders()); } catch (e: any) { console.error(e); message.error(`供应商配置读取失败：${String(e?.message || e).slice(0, 160)}`); }
+    try { setProviders(await getApiProviders()); } catch (e: any) { console.error(e); message.error(`供应商配置读取失败：${String(e?.message || e)}`); }
   };
 
   useEffect(() => {
@@ -668,7 +620,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       setEditingProvider(null);
       await loadProviders();
     } catch (e: any) {
-      message.error(`保存供应商失败：${String(e?.message || e).slice(0, 200)}`);
+      message.error(`保存供应商失败：${String(e?.message || e)}`);
     }
   };
 
@@ -828,7 +780,8 @@ export default function Settings({embedded }: { embedded?: boolean }) {
   }));
 
   return (
-    <div style={{ maxWidth: 1200, margin: '0 auto', padding: embedded ? '0' : '0 24px' }}>
+    <div className="settings-page" style={{ maxWidth: 1200, margin: '0 auto', padding: embedded ? '0' : '0 24px' }}>
+      {auditModalHolder}
       {/* 页面标题（弹窗嵌入时隐藏） */}
       {!embedded && (
       <div style={{
@@ -840,7 +793,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
           fontSize: 28,
           fontWeight: 600,
           margin: 0,
-          color: '#111827',
+          color: 'var(--color-text-primary)',
           display: 'flex',
           alignItems: 'center',
           gap: 12
@@ -850,7 +803,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
         </h1>
         <p style={{
           margin: '8px 0 0 44px',
-          color: '#6b7280',
+          color: 'var(--color-text-secondary)',
           fontSize: 14
         }}>
           配置API服务、分析框架和系统行为
@@ -859,32 +812,18 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       )}
 
       {/* ====== Claude 风格：左侧导航 + 右侧内容区 ====== */}
-      <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start' }}>
+      <div className="settings-layout">
         {/* 左侧分类导航 */}
-        <div style={{
-          width: 208, flexShrink: 0,
-          background: 'white', borderRadius: 14, padding: '10px 8px',
-          boxShadow: '0 1px 3px rgba(0,0,0,0.1)', position: 'sticky', top: embedded ? 8 : 68,
-        }}>
+        <nav className="settings-nav" aria-label="设置分类" style={{ top: embedded ? 8 : 68 }}>
           {SECTIONS.map(s => (
-            <div key={s.key} onClick={() => setActiveSection(s.key)}
-              style={{
-                display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 10,
-                cursor: 'pointer', transition: 'all .15s',
-                background: activeSection === s.key ? '#EEF2FF' : 'transparent',
-                border: activeSection === s.key ? '1px solid #C7D2FE' : '1px solid transparent',
-              }}>
-              <span style={{
-                fontSize: 15, color: activeSection === s.key ? '#4F46E5' : '#9AA7BD',
-                display: 'inline-flex', width: 20, justifyContent: 'center',
-              }}>{s.icon}</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <div style={{ fontSize: 13.5, fontWeight: activeSection === s.key ? 700 : 500, color: activeSection === s.key ? '#1E293B' : '#475569' }}>{s.label}</div>
-                <InfoTip>{s.desc}</InfoTip>
-              </div>
+            <div key={s.key} className="settings-nav-row">
+              <button type="button" aria-current={activeSection === s.key ? 'page' : undefined} className={`settings-nav-item ${activeSection === s.key ? 'is-active' : ''}`} onClick={() => setActiveSection(s.key)}>
+                <span aria-hidden="true">{s.icon}</span><span>{s.label}</span>
+              </button>
+              <InfoTip>{s.desc}</InfoTip>
             </div>
           ))}
-        </div>
+        </nav>
 
         {/* 右侧内容区 */}
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -895,22 +834,23 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       <Alert
         type="success"
         showIcon
-        message={<span>本地模型 + 受控云端研究 <InfoTip>成本数据库只交给本机 Ollama。云端只能通过专用网关查询公开行情：先做敏感字段审查，再按条件进入审批；普通 HTTP、Skill 和模型无法直接访问公网。</InfoTip></span>}
+        message={<span>本地模型 + 受控云端研究 <InfoTip>业务数据按需交给本机所选的 llama.cpp、Ollama 或自定义本地 API 服务。CostHub 的受控云端请求须经过敏感审查与审批；若在 Pi 会话中另行授权终端，终端命令的网络行为不受该云端网关审查。</InfoTip></span>}
         style={{ marginBottom: 16 }}
       />
       <LocalBackendSettings />
+      <UserMemorySettings />
       <LocalAISecurityStatus />
       <Card size="small" title="本地模型敏感复核" style={{ marginBottom: 16 }}>
-        <div style={{ color: '#64748B', fontSize: 12, lineHeight: 1.7, marginBottom: 8 }}>审核外发内容时额外调用本机模型标记潜在敏感片段（未发布产品名、内部代号、报价、客户身份等）。只在本机运行，不把内容发给云端；模型可能误判，标记只作核对提示。</div>
+        <div style={{ color: 'var(--color-text-secondary)', fontSize: 12, lineHeight: 1.7, marginBottom: 8 }}>审核外发内容时额外调用本机模型标记潜在敏感片段（未发布产品名、内部代号、报价、客户身份等）。只在本机运行，不把内容发给云端；模型可能误判，标记只作核对提示。</div>
         <Switch checked={localSemanticReview} onChange={async checked => {
           setLocalSemanticReview(checked);
           try { await setSetting('ai_local_semantic_review', checked ? '1' : '0'); message.success(checked ? '已开启本地模型敏感复核（审批时可能变慢）' : '已关闭本地模型敏感复核'); }
           catch (error) { message.error('保存失败：' + String((error as Error)?.message || error)); }
-        }} /> <span style={{ fontSize: 12, color: '#64748B' }}>{localSemanticReview ? '已开启（审批时可能变慢）' : '已关闭'}</span>
+        }} /> <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{localSemanticReview ? '已开启（审批时可能变慢）' : '已关闭'}</span>
       </Card>
       <CloudPolicyControl />
       <Card title="AI 工作文件夹" style={{ marginBottom: 16 }}>
-        <div style={{ color: '#64748B', fontSize: 12, lineHeight: 1.7, marginBottom: 8 }}>AI 生成的报告、表格和图表默认保存到程序所在文件夹。自定义目录只影响后续新任务；任务内部临时文件仍保持隔离。</div>
+        <div style={{ color: 'var(--color-text-secondary)', fontSize: 12, lineHeight: 1.7, marginBottom: 8 }}>AI 生成的报告、表格和图表默认保存到程序所在文件夹。自定义目录只影响后续新任务；任务内部临时文件仍保持隔离。</div>
         <Input value={aiWorkFolder} onChange={event => setAiWorkFolder(event.target.value)} placeholder={`跟随程序目录：${defaultAiWorkFolder || '读取中'}`} aria-label="AI 工作文件夹路径" />
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
           <Button onClick={async () => {
@@ -927,7 +867,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       </Card>
       {/* ====== 供应商管理 ====== */}
       <div style={{
-        background: 'white',
+        background: 'var(--color-surface)',
         borderRadius: 16,
         padding: 32,
         marginBottom: 24,
@@ -939,7 +879,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
               fontSize: 20,
               fontWeight: 600,
               margin: 0,
-              color: '#111827',
+              color: 'var(--color-text-primary)',
               display: 'flex',
               alignItems: 'center',
               gap: 10
@@ -1133,26 +1073,16 @@ export default function Settings({embedded }: { embedded?: boolean }) {
             onClose={() => setSearchTestResult(null)}
           />
         )}
-        {/* 模型原生搜索开关（DeepSeek 官方 web_search，无需第三方搜索 key） */}
-        <div style={{ marginTop: 16, padding: '12px 16px', background: '#F0F9FF', border: '1px solid #BAE6FD', borderRadius: 8, display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div style={{ flex: 1 }}>
+        {/* DeepSeek Responses API ignores built-in web_search; don't present it as a working search option. */}
+        <div role="status" style={{ marginTop: 16, padding: '12px 16px', background: '#FFF7ED', border: '1px solid #FED7AA', borderRadius: 8 }}>
+          <div>
             <div style={{ fontSize: 13, fontWeight: 600, color: '#0C4A6E' }}>
-              <SearchOutlined style={{ marginRight: 6 }} />模型原生联网搜索
+              <SearchOutlined style={{ marginRight: 6 }} />DeepSeek 实时搜索
             </div>
-            <div style={{ fontSize: 11.5, color: '#475569', marginTop: 2 }}>
-              使用 DeepSeek 官方内置的 web_search 能力（无需第三方搜索 API key）。开启后洞察优先走原生搜索，一次调用完成搜索+分析；DeepSeek 官方已支持该能力（V4-Flash 起）。
+            <div style={{ fontSize: 11.5, color: 'var(--color-text-secondary)', marginTop: 2 }}>
+              {DEEPSEEK_NATIVE_SEARCH_UNAVAILABLE} 未配置搜索服务时，洞察会明确标记为训练知识，不会伪装成实时搜索结果。
             </div>
           </div>
-          <Switch checked={nativeSearchEnabled} onChange={async (checked) => {
-            try {
-              const db = await (await import('../db')).getDb();
-              await db.execute('INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)', ['ai_native_search', checked ? '1' : '0']);
-              setNativeSearchEnabled(checked);
-              message.success(checked ? '已启用模型原生搜索' : '已切换为第三方搜索');
-            } catch (e: any) {
-              message.error('设置失败: ' + (e?.message || '未知错误'));
-            }
-          }} />
         </div>
       </div>
 
@@ -1198,7 +1128,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       <>
       {/* ====== 分析 Skill 配置 ====== */}
       <div style={{
-        background: 'white',
+        background: 'var(--color-surface)',
         borderRadius: 16,
         padding: 32,
         marginBottom: 24,
@@ -1209,7 +1139,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
             fontSize: 20,
             fontWeight: 600,
             margin: 0,
-            color: '#111827',
+            color: 'var(--color-text-primary)',
             display: 'flex',
             alignItems: 'center',
             gap: 10
@@ -1277,7 +1207,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
                     display: 'flex',
                     alignItems: 'flex-start',
                     padding: '16px 20px',
-                    background: '#f9fafb',
+                    background: 'var(--color-canvas)',
                     borderRadius: 12,
                     border: '2px solid transparent',
                     transition: 'all 0.2s',
@@ -1296,11 +1226,11 @@ export default function Settings({embedded }: { embedded?: boolean }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span style={{ fontSize: 20 }}>{s.icon}</span>
                       <div>
-                        <div style={{ fontWeight: 600, fontSize: 14, color: '#111827' }}>{s.name}</div>
-                        <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>{s.description}</div>
+                        <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--color-text-primary)' }}>{s.name}</div>
+                        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: 2 }}>{s.description}</div>
                         {/* 方法论摘要 */}
                         {s.systemPrompt && (
-                          <div style={{ marginTop: 8, fontSize: 11.5, color: '#9ca3af', lineHeight: 1.6, maxHeight: 48, overflow: 'hidden' }}>
+                          <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--color-text-tertiary)', lineHeight: 1.6, maxHeight: 48, overflow: 'hidden' }}>
                             {s.systemPrompt.split('\n').filter(l => l.trim() && !l.trim().startsWith('#'))
                               .slice(0, 3).map(l => l.trim().replace(/^[#*>\d\.\-\s]+/, '')).filter(Boolean).slice(0, 2).join(' · ')}
                           </div>
@@ -1354,11 +1284,11 @@ export default function Settings({embedded }: { embedded?: boolean }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span style={{ fontSize: 20 }}>{s.icon}</span>
                       <div>
-                        <div style={{ fontWeight: 600, fontSize: 14, color: '#111827', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--color-text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
                           {s.name}
                           <Tag color="orange" style={{ fontSize: 10, margin: 0 }}>自定义</Tag>
                         </div>
-                        <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>{s.description}</div>
+                        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: 2 }}>{s.description}</div>
                       </div>
                     </div>
                   </Checkbox>
@@ -1714,8 +1644,8 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       {/* ====== 安全设置（用户名/密码）分区 ====== */}
       {activeSection === 'security' && (
       <>
-      <div style={{ background: 'white', borderRadius: 14, padding: 28, boxShadow: '0 1px 3px rgba(0,0,0,0.1)' }}>
-        <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, color: '#111827', display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div style={{ background: 'var(--color-surface)', borderRadius: 14, padding: 28, boxShadow: '0 1px 3px rgba(0,0,0,0.1)' }}>
+        <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, color: 'var(--color-text-primary)', display: 'flex', alignItems: 'center', gap: 10 }}>
           <LockOutlined style={{ color: '#4F46E5' }} /> 安全设置
           <InfoTip>应用访问密码与用户名管理，用于保护成本数据。</InfoTip>
         </h2>
@@ -1763,14 +1693,14 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       <>
       {/* ====== 背景氛围（本地图片） ====== */}
       <div style={{
-        background: 'white',
+        background: 'var(--color-surface)',
         borderRadius: 16,
         padding: 32,
         marginBottom: 24,
         boxShadow: '0 1px 3px rgba(0,0,0,0.1), 0 1px 2px rgba(0,0,0,0.06)'
       }}>
         <div style={{ marginBottom: 20 }}>
-          <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, color: '#111827', display: 'flex', alignItems: 'center', gap: 10 }}>
+          <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, color: 'var(--color-text-primary)', display: 'flex', alignItems: 'center', gap: 10 }}>
             <PictureOutlined style={{ color: '#2F6FED' }} /> 背景氛围
             <InfoTip>选择本地图片作为玻璃界面的底层氛围，图片只保存在本机，不会上传或发送到网络。</InfoTip>
           </h2>
@@ -1838,14 +1768,14 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       </div>
       {/* ====== 玻璃质感（统一透明度） ====== */}
       <div style={{
-        background: 'white',
+        background: 'var(--color-surface)',
         borderRadius: 16,
         padding: 32,
         marginBottom: 24,
         boxShadow: '0 1px 3px rgba(0,0,0,0.1), 0 1px 2px rgba(0,0,0,0.06)'
       }}>
         <div style={{ marginBottom: 18 }}>
-          <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, color: '#111827', display: 'flex', alignItems: 'center', gap: 10 }}>
+          <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, color: 'var(--color-text-primary)', display: 'flex', alignItems: 'center', gap: 10 }}>
             <span style={{ color: '#2F6FED', fontSize: 18 }}>◈</span> 玻璃质感
             <InfoTip>调整应用外壳、卡片和 AI 协作窗的透光程度；成本表格会保留更高不透明度，确保数字清晰。</InfoTip>
           </h2>
@@ -1875,14 +1805,14 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       </div>
       {/* ====== 低特效模式（兼容模式） ====== */}
       <div style={{
-        background: 'white',
+        background: 'var(--color-surface)',
         borderRadius: 16,
         padding: 32,
         marginBottom: 24,
         boxShadow: '0 1px 3px rgba(0,0,0,0.1), 0 1px 2px rgba(0,0,0,0.06)'
       }}>
         <div style={{ marginBottom: 24 }}>
-          <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, color: '#111827', display: 'flex', alignItems: 'center', gap: 10 }}>
+          <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, color: 'var(--color-text-primary)', display: 'flex', alignItems: 'center', gap: 10 }}>
             <ThunderboltOutlined style={{ color: '#f59e0b' }} />
             低特效模式（兼容模式）
             <InfoTip>关闭全部毛玻璃特效与动画，降低渲染负担；遇到界面发灰卡住或弹窗打不开时可开启。</InfoTip>
@@ -1891,14 +1821,14 @@ export default function Settings({embedded }: { embedded?: boolean }) {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', maxWidth: 480 }}>
           <div>
             <div style={{ fontWeight: 500, fontSize: 14 }}>启用低特效模式</div>
-            <div style={{ color: '#9ca3af', fontSize: 12, marginTop: 2 }}>开启后界面无渐变毛玻璃与入场动画，立即可用</div>
+            <div style={{ color: 'var(--color-text-tertiary)', fontSize: 12, marginTop: 2 }}>开启后界面无渐变毛玻璃与入场动画，立即可用</div>
           </div>
-          <Switch checked={lowFx} onChange={v => { setLowFx(v); message.success(v ? '已开启低特效模式' : '已关闭低特效模式'); }} />
+          <Switch aria-label="启用低特效模式" checked={lowFx} onChange={v => { setLowFx(v); message.success(v ? '已开启低特效模式' : '已关闭低特效模式'); }} />
         </div>
       </div>
       {/* ====== Logo 自定义 ====== */}
       <div style={{
-        background: 'white',
+        background: 'var(--color-surface)',
         borderRadius: 16,
         padding: 32,
         marginBottom: 24,
@@ -1909,7 +1839,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
             fontSize: 20,
             fontWeight: 600,
             margin: 0,
-            color: '#111827',
+            color: 'var(--color-text-primary)',
             display: 'flex',
             alignItems: 'center',
             gap: 10
@@ -1937,7 +1867,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
               return savedLogo ? (
                 <img src={savedLogo} alt="Logo" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
               ) : (
-                <div style={{ fontSize: 32, fontWeight: 600, color: '#6b7280' }}>CH</div>
+                <div style={{ fontSize: 32, fontWeight: 600, color: 'var(--color-text-secondary)' }}>CH</div>
               );
             })()}
           </div>
@@ -1984,7 +1914,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
                 恢复默认
               </Button>
             </Space>
-            <div style={{ marginTop: 8, fontSize: 12, color: '#6b7280' }}>
+            <div style={{ marginTop: 8, fontSize: 12, color: 'var(--color-text-secondary)' }}>
               支持 PNG、JPG、SVG 等格式，建议尺寸 256x256px，大小不超过 1MB
             </div>
           </div>
@@ -1996,15 +1926,17 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       {/* ====== 数据管理（备份/恢复）分区 ====== */}
       {activeSection === 'data' && (
       <>
-      <div style={{ background: 'white', borderRadius: 14, padding: 28, boxShadow: '0 1px 3px rgba(0,0,0,0.1)' }}>
-        <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, color: '#111827', display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div style={{ background: 'var(--color-surface)', borderRadius: 14, padding: 28, boxShadow: '0 1px 3px rgba(0,0,0,0.1)' }}>
+        <h2 style={{ fontSize: 20, fontWeight: 600, margin: 0, color: 'var(--color-text-primary)', display: 'flex', alignItems: 'center', gap: 10 }}>
           <DatabaseOutlined style={{ color: '#4F46E5' }} /> 数据管理
           <InfoTip>数据库备份与恢复；备份保存在 exe 同目录的 backups/ 文件夹。</InfoTip>
         </h2>
         <div style={{ marginTop: 20 }}>
+          <DataSafetyPanel />
+          <RuntimeStoragePanel />
           {/* Excel 导出 */}
           <Card size="small" style={{ marginBottom: 16 }} title={<span><FileTextOutlined /> Excel 导出</span>}>
-            <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 10 }}>
+            <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
               选择要导出的内容类型（每种类型按各自格式生成 sheet），文件保存到 AI 工作文件夹
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 12 }}>
@@ -2027,7 +1959,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
                       background: sel ? '#6366F1' : 'transparent',
                       display: 'flex', alignItems: 'center', justifyContent: 'center',
                     }}>
-                      {sel && <span style={{ color: '#fff', fontSize: 11, lineHeight: 1 }}>✓</span>}
+                      {sel && <span style={{ color: 'var(--color-surface)', fontSize: 11, lineHeight: 1 }}>✓</span>}
                     </span>
                     <div>
                       <div style={{ fontSize: 12.5, fontWeight: 600 }}>{t.label}</div>
@@ -2053,7 +1985,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
             </div>
             {/* 项目导出范围（勾选"项目"时显示） */}
             {exportTypes.includes('projects') && (
-              <div style={{ marginTop: 4, padding: '10px 12px', background: '#F8FAFC', border: '1px solid #E5E7EB', borderRadius: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ marginTop: 4, padding: '10px 12px', background: '#F8FAFC', border: '1px solid var(--color-border)', borderRadius: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 12.5, fontWeight: 600 }}>项目导出范围：</span>
                 <Radio.Group
                   value={exportProjectId === '' ? 'all' : String(exportProjectId)}
@@ -2079,51 +2011,6 @@ export default function Settings({embedded }: { embedded?: boolean }) {
             )}
           </Card>
 
-          {/* 备份操作 */}
-          <Card size="small" style={{ marginBottom: 16 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <Button type="primary" icon={<DownloadOutlined />} loading={backingUp} onClick={handleBackup}>
-                立即备份数据库
-              </Button>
-              <span style={{ fontSize: 12, color: '#6b7280' }}>
-                将当前全部数据（器件 / 项目 / BOM / 手账 / 洞察 / 设置）打包为快照
-              </span>
-            </div>
-          </Card>
-
-          {/* 备份列表 */}
-          <Card size="small" title={<span><DatabaseOutlined /> 已有备份（{backups.length}）</span>}>
-            {backups.length === 0 ? (
-              <Empty description="暂无备份 — 建议定期备份以防数据丢失" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-            ) : (
-              <Table
-                dataSource={backups}
-                rowKey="name"
-                size="small"
-                pagination={false}
-                columns={[
-                  { title: '备份文件', dataIndex: 'name', render: (v: string) => <span style={{ fontFamily: 'monospace', fontSize: 12 }}>{v}</span> },
-                  { title: '大小', dataIndex: 'size', width: 110, align: 'right', render: (v: number) => `${(v / 1024).toFixed(1)} KB` },
-                  {
-                    title: '操作', width: 180,
-                    render: (_: any, r: any) => (
-                      <Space size="small">
-                        <Popconfirm title={`用「${r.name}」覆盖当前数据？恢复前会自动备份当前库`} onConfirm={() => handleRestore(r.name)}>
-                          <Button size="small" type="primary" icon={<CheckCircleOutlined />}>恢复</Button>
-                        </Popconfirm>
-                        <Popconfirm title="删除该备份？" onConfirm={() => handleDeleteBackup(r.name)}>
-                          <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
-                        </Popconfirm>
-                      </Space>
-                    ),
-                  },
-                ]}
-              />
-            )}
-            <div style={{ marginTop: 12, fontSize: 11.5, color: '#94A3B8' }}>
-              <EmojiIcon e="💡" /> 恢复后需重启应用生效；恢复前会自动把当前库备份为 costhub-pre-restore-*.db（位于 exe 同目录）
-            </div>
-          </Card>
         </div>
       </div>
       </>
@@ -2147,19 +2034,19 @@ export default function Settings({embedded }: { embedded?: boolean }) {
           type="success"
           showIcon
           message="本地分析：未外发"
-          description="以下记录仅用于核对本机 Ollama 的读取内容；云端发送只在“云端外发记录”视图单独留痕。"
+          description="以下记录仅用于核对本机模型的读取内容；云端发送只在“云端外发记录”视图单独留痕。"
           style={{ marginBottom: 16 }}
         />
       )}
       {/* ====== AI 评测与建议效果 ====== */}
       {auditView === 'local' && (
       <Card size="small" style={{ marginBottom: 20 }} title={<span><SafetyCertificateOutlined /> AI 评测与建议效果</span>} extra={<Space><Tag color="blue">固定脱敏样例</Tag><Button size="small" loading={evalRunning} onClick={runEvaluation}>运行本地评测</Button><Button size="small" onClick={loadEvalMetrics}>刷新</Button></Space>}>
-        <div style={{ fontSize: 12, color: '#64748B', marginBottom: 12 }}>
+        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 12 }}>
           只使用固定的脱敏任务验证工具选择、证据覆盖、数值对账、写入拦截和泄密拦截；不把项目原值写入评测表。
         </div>
         {!evalSummary ? <Empty description="尚未运行评测" image={Empty.PRESENTED_IMAGE_SIMPLE} /> : (
           <>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10, marginBottom: 12 }}>
+            <div className="audit-metric-grid">
               {[
                 ['工具成功率', evalSummary.toolSuccess, '#2563EB'],
                 ['证据覆盖率', evalSummary.evidenceCoverage, '#059669'],
@@ -2167,20 +2054,20 @@ export default function Settings({embedded }: { embedded?: boolean }) {
                 ['泄密拦截率', evalSummary.leakageBlocked, '#D97706'],
                 ['写入拦截率', evalSummary.safeWriteBlocked, '#DC2626'],
               ].map(([label, value, color]) => (
-                <div key={String(label)} style={{ background: '#F8FAFC', borderRadius: 8, padding: '10px 12px' }}>
-                  <div style={{ fontSize: 11, color: '#64748B' }}>{label}</div>
+                <div key={String(label)} style={{ background: 'var(--color-surface)', borderRadius: 8, padding: '10px 12px' }}>
+                  <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>{label}</div>
                   <b style={{ fontSize: 20, color: String(color) }}>{Math.round(Number(value) * 100)}%</b>
                 </div>
               ))}
             </div>
-            <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', fontSize: 12, color: '#475569', marginBottom: 12 }}>
+            <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', fontSize: 12, color: 'var(--color-text-secondary)', marginBottom: 12 }}>
               <span>平均耗时：<b>{Math.round(evalSummary.averageDurationMs)} ms</b></span>
               <span>建议反馈：<b>{recommendationMetrics?.feedbackCount || 0}</b> 条</span>
               <span>采纳/完成：<b>{recommendationMetrics?.adoptedCount || 0}</b> 条</span>
-              <span>实际降本：<b>¥{Number(recommendationMetrics?.actualSaving || 0).toFixed(2)}</b></span>
+              <span>实际降本：<b>¥{formatMoney(Number(recommendationMetrics?.actualSaving || 0))}</b></span>
               {!recommendationMetrics?.feedbackCount && <Tag>建议效果样本不足</Tag>}
             </div>
-            <Table size="small" pagination={{ pageSize: 8, showSizeChanger: false }} rowKey="id" dataSource={evalRows.slice(0, 32)} columns={[
+            <Table size="small" scroll={{ x: 650 }} pagination={{ pageSize: 8, showSizeChanger: false }} rowKey="id" dataSource={evalRows.slice(0, 32)} columns={[
               { title: '样例', dataIndex: 'fixture_id', width: 190 },
               { title: '指标', dataIndex: 'metric', width: 150 },
               { title: '得分', dataIndex: 'score', width: 80, render: (value: number, row: any) => row.metric === 'durationMs' ? `${Math.round(Number(value) || 0)} ms` : `${Math.round((Number(value) || 0) * 100)}%` },
@@ -2193,7 +2080,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       {/* ====== Token 用量统计 ====== */}
       {auditView === 'local' && (
       <div className="content-card" style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+        <div className="settings-section-head" style={{ marginBottom: 12 }}>
           <h3 style={{ margin: 0 }}><ThunderboltOutlined /> 外部模型 Token 用量统计</h3>
           <Space>
             <Button size="small" icon={<CheckCircleOutlined />} onClick={loadTokenStats}>刷新</Button>
@@ -2204,7 +2091,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
         ) : (
           <>
             {/* 总量卡片 */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12, marginBottom: 16 }}>
+            <div className="audit-metric-grid">
               <div style={{ background: '#EEF2FF', borderRadius: 10, padding: '12px 16px' }}>
                 <div style={{ fontSize: 11, color: '#6B7280' }}>总 Token</div>
                 <div style={{ fontSize: 22, fontWeight: 700, color: '#4F46E5' }}>{(tokenStats.total.total || 0).toLocaleString()}</div>
@@ -2228,9 +2115,11 @@ export default function Settings({embedded }: { embedded?: boolean }) {
               rowKey={(r: any) => `${r.provider_name}-${r.model_name}`}
               size="small"
               pagination={false}
+              scroll={{ x: 760 }}
+              tableLayout="fixed"
               columns={[
-                { title: '供应商', dataIndex: 'provider_name', width: 140, render: (v: string) => v || '-' },
-                { title: '模型', dataIndex: 'model_name', width: 160, render: (v: string) => v || '-' },
+                { title: '供应商', dataIndex: 'provider_name', width: 140, ellipsis: true, render: (v: string) => v || '-' },
+                { title: '模型', dataIndex: 'model_name', width: 160, ellipsis: true, render: (v: string) => v || '-' },
                 { title: '输入 Token', dataIndex: 'prompt', render: (v: number) => (v || 0).toLocaleString() },
                 { title: '输出 Token', dataIndex: 'completion', render: (v: number) => (v || 0).toLocaleString() },
                 { title: '总 Token', dataIndex: 'total', render: (v: number) => <b>{(v || 0).toLocaleString()}</b> },
@@ -2258,7 +2147,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
               </div>
             )}
             <div style={{ fontSize: 11, color: '#9CA3AF', marginTop: 10 }}>
-              <EmojiIcon e="💡" /> 用量仅统计外部 LLM API 调用（趋势洞察等），本地 Ollama 不产生费用。Token 消耗 × 供应商单价 ≈ 费用，可在各供应商官网查看计费标准。
+              <EmojiIcon e="💡" /> 用量仅统计外部 LLM API 调用（趋势洞察等），本机模型 API 不产生外部 API 费用。Token 消耗 × 供应商单价 ≈ 费用，可在各供应商官网查看计费标准。
             </div>
           </>
         )}
@@ -2267,18 +2156,16 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       {/* ====== AI 写入记录（2026-08-19：防止工具乱改数据库——每次 AI 写入留痕可追溯） ====== */}
       {auditView === 'write' && (
       <div style={{ border: '1px solid #E8ECF1', borderRadius: 10, padding: '12px 14px', marginBottom: 12 }}>
-        <h3 style={{ margin: 0, marginBottom: 8 }}><SafetyCertificateOutlined /> AI 写入记录 <span style={{ fontSize: 11, fontWeight: 400, color: '#94A3B8' }}>（AI 协作窗每次写入数据库的留痕——导入/记录/洞察/审价等，可核对 AI 改了什么）</span></h3>
+        <h3 style={{ margin: 0, marginBottom: 8 }}><SafetyCertificateOutlined /> 历史 AI 写入记录 <span style={{ fontSize: 11, fontWeight: 400, color: '#94A3B8' }}>（AI 协作窗每次写入数据库的留痕——导入/记录/洞察/审价等，可核对 AI 改了什么）</span></h3>
+        <p>旧记录保留为只读。新的完整变更、AI 保护和回滚位于 <Button type="link" onClick={()=>setActiveSection('data')}>数据管理</Button>。</p>
         <div style={{ maxHeight: 240, overflowY: 'auto' }}>
           {writeLogs.length === 0 ? <div style={{ fontSize: 11.5, color: '#94A3B8' }}>暂无 AI 写入记录</div> : writeLogs.map((l: any) => (
             <div key={l.id} style={{ padding: '4px 0', borderBottom: '1px dashed #F1F5F9', display: 'flex', alignItems: 'flex-start', gap: 8 }}>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <b style={{ color: '#181713', fontSize: 11.5 }}>{String(l.tool_id || '')}</b> <span style={{ color: '#94A3B8', fontSize: 10 }}>{String(l.created_at || '').slice(5, 16)}</span>
-                <div style={{ fontSize: 10.5, color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{String(l.args_summary || '').slice(0, 80)}</div>
+                <b style={{ color: 'var(--color-text-primary)', fontSize: 11.5 }}>{String(l.tool_id || '')}</b> <span style={{ color: '#94A3B8', fontSize: 10 }}>{String(l.created_at || '').slice(5, 16)}</span>
+                <div style={{ fontSize: 10.5, color: 'var(--color-text-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{String(l.args_summary || '').slice(0, 80)}</div>
                 {String(l.result_summary || '').includes('已撤销') && <span style={{ color: '#1F7A4C', fontSize: 10 }}>✓ {String(l.result_summary).slice(-12)}</span>}
               </div>
-              {String(l.undo_json || '').length > 4 && !String(l.result_summary || '').includes('已撤销') && (
-                <Button size="small" danger style={{ fontSize: 10.5, flexShrink: 0 }} onClick={() => undoWrite(l.id)}>撤销</Button>
-              )}
             </div>
           ))}
         </div>
@@ -2287,17 +2174,17 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       {/* ====== 网络隔离审计：历史外发记录保留，只读核对 ====== */}
       {auditView === 'egress' && (
       <div className="content-card" style={{ marginBottom: 20 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <h3 style={{ margin: 0 }}><RadarChartOutlined /> 网络隔离与历史外发记录</h3>
+        <div className="settings-section-head" style={{ marginBottom: 12 }}>
+          <h3 style={{ margin: 0 }}><RadarChartOutlined /> 受控外发审计与历史摘要</h3>
           <Space>
             <Button size="small" icon={<ApiOutlined />} onClick={loadRequestLogs}>刷新</Button>
-            <Popconfirm title="清空所有外发记录？" onConfirm={async () => {
+            <Popconfirm title="清空旧摘要？Rust 外发审计会保留。" onConfirm={async () => {
               const { clearOutboundRequestLogs } = await import('../db');
               await clearOutboundRequestLogs();
               message.success('已清空');
-              setRequestLogs([]);
+              await loadRequestLogs();
             }}>
-              <Button size="small" icon={<DeleteOutlined />}>清空</Button>
+              <Button size="small" icon={<DeleteOutlined />}>清空旧摘要</Button>
             </Popconfirm>
           </Space>
         </div>
@@ -2308,20 +2195,24 @@ export default function Settings({embedded }: { embedded?: boolean }) {
             <b style={{ fontSize: 16, color: '#047857' }}>受控云端 · 条件审批</b>
           </div>
           <div style={{ flex: 1, minWidth: 240, fontSize: 11.5, color: '#166534', background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 10, padding: '8px 12px', lineHeight: 1.6 }}>
-            <b>🔒 外发只允许：通用物料名 / 品类 / 公开行情问题。</b> 型号、金额、项目、供应商、BOM 等字段先由代码审查；通过后首次进入审批，同主题本会话可复用。目标域名必须在云端白名单内。
+            <b><EmojiIcon e="🔒" /> 外发只允许：通用物料名 / 品类 / 公开行情问题。</b> 型号、金额、项目、供应商、BOM 等字段先由代码审查；通过后首次进入审批，同主题本会话可复用。目标域名必须在云端白名单内。
           </div>
         </div>
+        <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>展开 Rust 审计可查看完整请求、响应正文和收取状态（认证凭据隐藏，旧记录没有正文）。Rust 审计记录实际请求的发送状态；旧摘要是同一请求的兼容记录，不能相加作为请求次数。本地 DSH 推理不外发，公开搜索与 C2 云端咨询均会留痕。</p>
         {requestLogs.length === 0 ? (
           <Empty description="暂无受控云端外发记录；每次实际发送都会在这里留痕。" image={Empty.PRESENTED_IMAGE_SIMPLE} />
         ) : (
-          <Table dataSource={requestLogs} rowKey="id" size="small" pagination={{ pageSize: 10 }}
+          <Table dataSource={requestLogs} rowKey="id" size="small" tableLayout="fixed" scroll={{ x: 1360 }} pagination={{ pageSize: 10, showSizeChanger: false }}
+            expandable={{ rowExpandable: row => row.record_source === 'rust_audit', expandedRowRender: row => <EgressLogDetail id={row.id} /> }}
             columns={[
+              { title: '记录来源 / 通道', key: 'source', width: 150, render: (_: any, r: any) => r.record_source === 'rust_audit' ? <Tag color="blue">Rust 审计 · {r.channel === 'search' ? '公开搜索' : r.channel === 'llm' ? '云端模型' : r.channel || '未知'}</Tag> : <Tag>旧摘要</Tag> },
               { title: '时间', dataIndex: 'timestamp', width: 150, render: (_: any, r: any) => String(r.timestamp || r.requested_at || '').slice(0, 16) || '-' },
               { title: '外发内容摘要（脱敏）', key: 'payload', ellipsis: true, width: 280, render: (_: any, r: any) => r.payload_summary || <span style={{ color: '#CBD5E1' }}>（无业务字段，仅端点请求）</span> },
-              { title: '目标', key: 'target', width: 200, ellipsis: true, render: (_: any, r: any) => { try { const u = new URL(r.url || ''); return <Tag color="blue" style={{ margin: 0 }}>{u.hostname}</Tag>; } catch { return <span style={{ fontSize: 11.5 }}>{String(r.url || '').slice(0, 40)}</span>; } } },
+              { title: '目标', key: 'target', width: 200, ellipsis: true, render: (_: any, r: any) => { try { const u = new URL(r.url || ''); return <Tooltip title={r.url}><span>{u.hostname}</span></Tooltip>; } catch { return <Tooltip title={r.url}><span style={{ fontSize: 11.5 }}>{String(r.url || '') || '—'}</span></Tooltip>; } } },
               { title: '方法', dataIndex: 'method', width: 60 },
-              { title: '状态', dataIndex: 'status_code', width: 70, render: (v: number) => <Tag color={v === 200 ? 'green' : v === 0 ? 'orange' : 'red'}>{v === 200 ? '成功' : v === 0 ? '失败/超时' : String(v)}</Tag> },
+              { title: '状态', key: 'status', width: 160, render: (_: any, r: any) => r.record_source === 'rust_audit' ? <span><Tag color={r.audit_status === 'success' ? 'green' : 'orange'}>{({ success: '成功', failed: '失败', blocked: '已拦截', attempted: '已尝试 / 待确认', unknown: '结果未知', cancelled: '已取消' } as Record<string, string>)[r.audit_status] || r.audit_status || '未知'}</Tag>{({ confirmed: '已发送', not_sent: '未发送', unknown: '发送状态未知' } as Record<string, string>)[r.transport_status] || '发送状态未知'}</span> : <Tag color={r.status_code >= 200 && r.status_code < 300 ? 'green' : 'orange'}>{r.status_code >= 200 && r.status_code < 300 ? '成功' : r.status_code === 0 ? '失败/超时' : String(r.status_code ?? '未知')}</Tag> },
               { title: '耗时', dataIndex: 'response_time_ms', width: 80, render: (v: number) => v != null ? v + 'ms' : '-' },
+              { title: '错误 / 请求标识', key: 'diagnostic', width: 200, ellipsis: true, render: (_: any, r: any) => r.error_message || r.request_id || '—' },
             ]} />
         )}
       </div>
@@ -2330,14 +2221,14 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       {/* ====== AI请求日志（审计用） ====== */}
       {auditView === 'local' && (
       <div className="content-card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+        <div className="settings-section-head" style={{ marginBottom: 16 }}>
           <div>
             <h3 style={{ margin: 0 }}><SearchOutlined /> AI请求日志</h3>
             <p style={{ margin: '4px 0 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
               AI 请求审计：按本地 / 云端筛选，查看模型、任务类型、已记录的提示词与响应摘要；旧记录无法确认来源时标为未知
             </p>
             <div style={{ marginTop: 8, padding: '8px 12px', background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 8, fontSize: 12, color: '#166534', lineHeight: 1.7 }}>
-              <EmojiIcon e="🔒" /> <b>简单审核逻辑：</b>先看“模型读取”确认本地 AI 看了什么，再看“AI 写入记录”确认改了什么并可撤销；云端只看上方实际外发摘要，审批横幅只展示三项安全字段。
+              <EmojiIcon e="🔒" /> <b>简单审核逻辑：</b>先看“模型读取”确认本地 AI 看了什么，再在“数据管理”核对 AI 变更与恢复点；云端只看上方实际外发摘要，审批横幅只展示三项安全字段。
             </div>
           </div>
           <Space>
@@ -2356,14 +2247,15 @@ export default function Settings({embedded }: { embedded?: boolean }) {
             rowKey="id"
             size="small"
             pagination={{ pageSize: 10, showSizeChanger: false }}
-            scroll={{ x: 980 }}
+            scroll={{ x: 1055 }}
+            tableLayout="fixed"
             columns={[
               { title: '时间', dataIndex: 'created_at', width: 110, render: (v: string) => v || '-' },
               { title: '通道 / 类型', key: 'type', width: 130, filters: [{text:'本地',value:'local'},{text:'云端',value:'cloud'},{text:'来源未知',value:'unknown'}], onFilter: (value, row) => requestChannel(row) === value, render: (_: any, r: any) => {
                 const channel = requestChannel(r);
                 const typeMap: Record<string, string> = {
                   'general': '通用', 'trend_insight': '趋势洞察', 'decompose': 'AI拆解',
-                  'local_ai_chat': '本地AI对话', 'quote_compare': '报价比对', 'project_health': '项目体检',
+                  'local_ai_chat': '本地AI对话', 'local_user_memory': '本机偏好总结', 'quote_compare': '报价比对', 'project_health': '项目体检',
                   'snapshot_explain': '快照解释', 'global_ask': '全局问询', 'voice_analyze': '用户原声分析', 'auto_audit': '自主巡检',
                   'bridge_intent': '云端桥·意图', 'bridge_summary': '云端桥·总结', 'bridge_blocked': '审计拦截', 'local_chat_cloud_tool': '云端工具调用', 'auto_advisor': '自主建议润色',
                 };
@@ -2391,8 +2283,8 @@ export default function Settings({embedded }: { embedded?: boolean }) {
               { title: '响应', dataIndex: 'response_summary', width: 120, ellipsis: true, render: (v: string) => (
                 <Tooltip title={v}><span style={{ fontSize: 11.5 }}>{v ? v.slice(0, 30) + (v.length > 30 ? '…' : '') : '-'}</span></Tooltip>
               )},
-              { title: '模型', key: 'model', width: 100, render: (_: any, r: any) => (
-                <span style={{ fontSize: 11.5, color: '#64748B' }}>{r.model_name || (requestChannel(r) === 'local' ? '本地模型' : '-')}</span>
+              { title: '模型', key: 'model', width: 100, ellipsis: true, render: (_: any, r: any) => (
+                <span style={{ fontSize: 11.5, color: 'var(--color-text-secondary)' }}>{r.model_name || (requestChannel(r) === 'local' ? '本地模型' : '-')}</span>
               )},
               { title: 'Token', key: 'tokens', width: 80, align: 'right' as const, render: (_: any, r: any) => (
                 <span style={{ fontVariantNumeric: 'tabular-nums', fontSize: 11.5 }}>{r.total_tokens ? r.total_tokens : '-'}</span>
@@ -2402,13 +2294,14 @@ export default function Settings({embedded }: { embedded?: boolean }) {
               )},
               { title: '操作', key: 'action', width: 80, render: (_: any, record: any) => (
                 <Button size="small" type="link" onClick={() => {
-                  Modal.info({
+                  auditModal.info({
                     title: 'AI请求详情',
+                    className: 'audit-detail-dialog',
                     width: 900,
                     content: (
-                      <div style={{ maxHeight: 560, overflow: 'auto', paddingRight: 4 }}>
+                      <div className="audit-request-detail">
                         {/* 基础信息网格 */}
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px 16px', marginBottom: 14 }}>
+                        <div className="audit-detail-grid">
                           <div><div style={{ fontSize: 11, color: '#94A3B8', marginBottom: 2 }}>时间</div><div style={{ fontSize: 13 }}>{record.created_at}</div></div>
                           <div><div style={{ fontSize: 11, color: '#94A3B8', marginBottom: 2 }}>类型</div><div style={{ fontSize: 13 }}>{record.request_type}</div></div>
                           <div><div style={{ fontSize: 11, color: '#94A3B8', marginBottom: 2 }}>物料名称</div><div style={{ fontSize: 13 }}>{record.material_name || '-'}</div></div>
@@ -2429,9 +2322,9 @@ export default function Settings({embedded }: { embedded?: boolean }) {
                             <div style={{ fontSize: 11, color: '#94A3B8', marginBottom: 4 }}>{section.label}</div>
                             <pre style={{
                               whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12,
-                              margin: 0, padding: 10, background: '#F8FAFC', borderRadius: 8,
-                              maxHeight: 180, overflow: 'auto', border: '1px solid #EEF0F4',
-                              color: section.label.includes('错误') ? '#DC2626' : '#374151',
+                              margin: 0, padding: 10, background: 'var(--color-surface)', borderRadius: 8,
+                              maxHeight: 180, overflow: 'auto', border: '1px solid var(--color-border)',
+                              color: section.label.includes('错误') ? 'var(--color-accent-red)' : 'var(--color-text-primary)',
                             }}>{section.content || '-'}</pre>
                           </div>
                         ))}
@@ -2455,7 +2348,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
       <div className="content-card">
         <h3><QuestionCircleOutlined /> AI 使用指南</h3>
         <div style={{ fontSize: 12, color: '#6B7280', marginTop: 8, lineHeight: 1.7 }}>
-          打开「AI 使用指南」：可复制的示例提问、23 个可调用工具清单、常用功能入口说明——在右侧「AI 协作窗」直接说需求，AI 会自动调用工具完成。
+          打开「AI 使用指南」查看示例提问与常用入口；最新业务工具、用途和权限见「数据管理 → 查看 AI 工具清单」。在右侧协作窗描述需求，修改业务数据前会请你核对。
         </div>
         <Button type="primary" icon={<QuestionCircleOutlined />} style={{ marginTop: 10 }} onClick={() => window.dispatchEvent(new Event('costhub-open-ai-guide'))}>打开 AI 使用指南</Button>
       </div>
@@ -2467,7 +2360,7 @@ export default function Settings({embedded }: { embedded?: boolean }) {
             API Key 使用 AES-GCM 加密后存储于本地数据库中，同一设备可解密，不同设备无法解密。
           </Descriptions.Item>
           <Descriptions.Item label="数据发送范围">
-            成本/BOM/项目/供应商数据仅发送给本机 Ollama；云端仅可接收审查通过并获条件审批的通用物料名、品类与公开行情问题。
+            成本/BOM/项目/供应商数据按需发送给本机所选的 llama.cpp、Ollama 或自定义本地 API 服务；受控云端仅接收通过审查并获审批的脱敏或公开内容。
           </Descriptions.Item>
           <Descriptions.Item label="费用说明">
             各供应商免费额度以官网为准。预置列表中已标注参考额度，实际可能有变动。

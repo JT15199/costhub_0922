@@ -1,9 +1,10 @@
+import { message, Alert } from '../uiFeedback';
 // 演示生成器（v2.3.19+）：本地 Ollama 生成 HTML/PPTX 演示文稿
 // 数据安全：全程本地（Ollama 流式 + 本地渲染），素材/习惯不离开本机
 // 内容与样式分离：模型只输出结构化 JSON（标题+每页要点），本地模板负责视觉（HTML 模板 / pptxgenjs 渲染）
 // 习惯库：local_ai_context 表复用（分类：演示结构/风格描述/素材模板...），支持从已有 .pptx 提取大纲变习惯
 import { useEffect, useState } from 'react';
-import { Button, Input, Space, Modal, Tag, Checkbox, Radio, message, Upload, Alert, Empty, Tooltip } from 'antd';
+import { Button, Input, Space, Modal, Tag, Checkbox, Radio, Upload, Empty, Tooltip } from 'antd';
 import { UploadOutlined, DeleteOutlined, EditOutlined, PlusOutlined, FolderOpenOutlined, ThunderboltOutlined, InboxOutlined } from '@ant-design/icons';
 import { invoke } from '@tauri-apps/api/core';
 import { getSetting, loadContextEntries, saveContextEntry, deleteContextEntry } from '../db';
@@ -216,7 +217,7 @@ JSON 格式（必须严格符合）：
         model_name: model,
       });
       setErrorMsg(String(e?.message || e));
-      message.error(`生成失败：${String(e?.message || e).slice(0, 120)}`);
+      message.error(`生成失败：${String(e?.message || e)}`);
     } finally {
       setGenerating(false);
     }
@@ -278,7 +279,7 @@ JSON 格式（必须严格符合）：
       setImportName(file.name.replace(/\.pptx?$/i, ''));
       message.success(`提取成功：${outline.slides.length} 页`);
     } catch (e: any) {
-      message.error('解析失败：' + String(e?.message || e).slice(0, 100));
+      message.error('解析失败：' + String(e?.message || e));
     } finally {
       setImporting(false);
     }

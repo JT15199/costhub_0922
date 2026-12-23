@@ -56,12 +56,12 @@ export async function saveCompareCache(category: string, moduleName: string, fin
 // 差异情报（后台自动识别产生，未读提醒）
 // ⚠️ 2026-08-17 重构（修复数据混乱）：原实现内容变化 DELETE+INSERT 整行 → handled_json（已处理记录）被清空、已处理模块被重置 unread
 // 新规则：UPDATE 保留行（handled_json 不丢）；仅当出现【新组】才重置 unread（用户处理导致的组消失/变化不打扰）；无异常（空情报）不创建记录
-function parseGroupNames(json: string): string[] {
-  try { return (JSON.parse(json || '[]') || []).map((g: any) => String(g?.name || '')); } catch { return []; }
-}
-function hasNewGroups(oldJson: string, newJson: string): boolean {
-  const oldSet = new Set(parseGroupNames(oldJson));
-  return parseGroupNames(newJson).some(n => n && !oldSet.has(n));
+function groupEvidenceKeys(json: string): string[] {
+  try {
+    return (JSON.parse(json || '[]') || []).map((g: any) => JSON.stringify((g.rows || []).map((r: any) => [
+      r.projectId || r.project || '', normalizePartName(r.name), normalizePartName(r.model), r.specs || '', r.cost, r.quantity,
+    ]).map((r: any[]) => JSON.stringify(r)).sort()));
+  } catch { return []; }
 }
 
 // 写入前再次按已处理记录过滤，防止确认操作与后台旧扫描结果竞态时把情报复活。
@@ -83,23 +83,26 @@ export function filterStoredInsightGroups(groups: any[], aliases: any[]): any[] 
   });
 }
 
-export async function upsertInsight(category: string, moduleName: string, insightJson: string) {
+export async function upsertInsight(category: string, moduleName: string, insightJson: string): Promise<number> {
   const d = await getDb();
   let nextGroups: any[] = [];
   try { const parsed = JSON.parse(insightJson || '[]'); nextGroups = Array.isArray(parsed) ? parsed : []; } catch { nextGroups = []; }
-  try { nextGroups = filterStoredInsightGroups(nextGroups, await getPartAliases(moduleName)); } catch { return; } // 无法核对处理记录时不覆盖用户决定
+  try { nextGroups = filterStoredInsightGroups(nextGroups, await getPartAliases(moduleName)); } catch { return 0; } // 无法核对处理记录时不覆盖用户决定
   const nextJson = JSON.stringify(nextGroups);
   const old = await d.select<any[]>('SELECT * FROM part_insights WHERE category = ? AND module_name = ?', [category || '', moduleName]);
   if (old[0]) {
-    if (old[0].insight_json === nextJson) return;
+    if (old[0].insight_json === nextJson) return 0;
+    const oldKeys = new Set(groupEvidenceKeys(old[0].insight_json));
+    const added = [...new Set(groupEvidenceKeys(nextJson))].filter(key => !oldKeys.has(key)).length;
     // 出现新组（数据变化导致的新情报）→ unread；否则（用户处理/归档导致的变化）保持原状态
-    const newStatus = nextGroups.length === 0 ? 'read' : hasNewGroups(old[0].insight_json, nextJson) ? 'unread' : old[0].status;
+    const newStatus = nextGroups.length === 0 ? 'read' : added > 0 ? 'unread' : old[0].status;
     await d.execute("UPDATE part_insights SET insight_json = ?, status = ?, updated_at = datetime('now','localtime') WHERE id = ?", [nextJson, newStatus, old[0].id]);
-    return;
+    return added;
   }
   // 无异常（空情报）不创建记录——避免"已核对"空模块占住待处理
-  if (nextGroups.length === 0) return;
+  if (nextGroups.length === 0) return 0;
   await d.execute("INSERT INTO part_insights (category, module_name, insight_json, status) VALUES (?,?,?,'unread')", [category || '', moduleName, nextJson]);
+  return new Set(groupEvidenceKeys(nextJson)).size;
 }
 
 // 历史脏数据一次性清理（2026-08-17）：无待处理组（已核对/已处理完）的模块不应停在待处理——统一归档为已读

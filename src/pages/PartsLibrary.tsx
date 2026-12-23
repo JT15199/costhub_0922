@@ -1,11 +1,14 @@
+import { formatMoney } from '../formatMoney';
+import { message, validateForm, reportFormError, reportUiError } from '../uiFeedback';
 import { SupplierNameInput } from '../components/SupplierResourcePool';
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { EmojiIcon } from '../iconMap';
-import { Button, Input, Select, Space, Modal, Form, InputNumber, Tag, message, Popconfirm, Tooltip, Upload, Row, Col } from 'antd';
+import { Button, Input, Select, Space, Modal, Form, InputNumber, Tag, Popconfirm, Tooltip, Upload, Row, Col } from 'antd';
 import type { TableRowSelection } from 'antd/es/table/interface';
-import { PlusOutlined, DeleteOutlined, DownloadOutlined, UploadOutlined, HistoryOutlined, SearchOutlined, ShopOutlined, ToolOutlined, CheckOutlined, UndoOutlined, BulbOutlined } from '@ant-design/icons';
+import { PlusOutlined, DeleteOutlined, DownloadOutlined, UploadOutlined, HistoryOutlined, SearchOutlined, ShopOutlined, ToolOutlined, CheckOutlined, UndoOutlined, BulbOutlined, ReloadOutlined } from '@ant-design/icons';
 import * as XLSX from 'xlsx';
-import { confirmPartPriceBaseline, getParts, savePart, deletePart, getCategories, getPriceHistory, getPartPriceEvidence, getMainCategories, getPartSuppliers, addPartSupplier, updatePartSupplier, deletePartSupplier, getSupplierPriceHistory, getPartCostChangeLogs, getDataChangeHistory } from '../db';
+import { priceDate } from '../priceDate';
+import { confirmPartPriceBaseline, getPart, getParts, savePart, deletePart, getCategories, getPriceHistory, getPartPriceEvidence, getMainCategories, getPartSuppliers, addPartSupplier, updatePartSupplier, deletePartSupplier, getSupplierPriceHistory, getPartCostChangeLogs, getDataChangeHistory } from '../db';
 import { summarizeSupplierTrend, supplierTrendTag } from '../supplierTrend';
 import { MAIN_CATEGORIES, SUB_CATEGORIES, getCategoryColor } from '../constants';
 import DataTable from '../components/DataTable';
@@ -13,20 +16,27 @@ import { openMaterialInsightDraft } from '../materialInsight';
 import { downloadPartsTemplate } from '../excelTemplates';
 
 export default function PartsLibrary() {
+  const pageActive=usePageActivity();
   const [parts, setParts] = useState<any[]>([]);
   const [priceEvidence, setPriceEvidence] = useState<Record<number, any>>({});
   const [loading, setLoading] = useState(false);
+  const readTarget=useRef<HTMLDivElement>(null);
+  const loadRequest=useRef(0);
   const [selKeys, setSelKeys] = useState<React.Key[]>([]);
   const [search, setSearch] = useState(() => localStorage.getItem('costhub-part-search') || '');
   const [mainCat, setMainCat] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
+  const [focusedPart,setFocusedPart] = useState<number>();
+  const [projectFilter, setProjectFilter] = useState<number | ''>('');
   const [categories, setCategories] = useState<string[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyData, setHistoryData] = useState<any[]>([]);
   const [historyName, setHistoryName] = useState('');
-  const [inlinePartCell, setInlinePartCell] = useState<{ id: number; field: string; value: string | number } | null>(null);
+  const [inlinePartCell, setInlinePartCell] = useState<{ id: number; field: string; value: string | number; error?:string; busy?:boolean } | null>(null);
+  const inlinePartSaving=useRef(false);
+  const inlinePartCancelled=useRef(false);
   const [mainCats, setMainCats] = useState(MAIN_CATEGORIES);
   const [form] = Form.useForm();
 
@@ -44,26 +54,57 @@ export default function PartsLibrary() {
   useEffect(() => {
     const onOpenPart = (e: Event) => {
       const search = (e as CustomEvent).detail?.search;
-      if (search) { setSearch(String(search)); localStorage.removeItem('costhub-part-search'); }
+      if (search) { setFocusedPart(undefined); setSearch(String(search)); localStorage.removeItem('costhub-part-search'); }
     };
     window.addEventListener('costhub-open-part', onOpenPart);
     return () => window.removeEventListener('costhub-open-part', onOpenPart);
   }, []);
   const load = useCallback(async () => {
+    const request=++loadRequest.current;
     setLoading(true);
-    try { const d = await getParts(search, typeFilter, mainCat); setParts(d); setPriceEvidence(await getPartPriceEvidence(d.map((row: any) => row.id))); setCategories(await getCategories()); } catch (e) { console.error(e); }
-    setLoading(false);
-  }, [search, typeFilter, mainCat]);
-  useEffect(() => { load(); }, [load]);
+    let location='器件列表';
+    try {
+      const rows=focusedPart ? [await getPart(focusedPart)].filter(Boolean) : await getParts(search,typeFilter,mainCat);
+      location='价格证据';const evidence=await getPartPriceEvidence(rows.map((row:any)=>row.id));
+      location='分类选项';const categories=await getCategories();
+      if(request!==loadRequest.current)return;
+      setParts(rows);setPriceEvidence(evidence);setCategories(categories);
+    } catch (error) {
+      if(request!==loadRequest.current)return;
+      setParts([]);setPriceEvidence({});setSelKeys([]);
+      reportUiError(error,readTarget.current,`器件成本基线 · ${location}`,'点击「重新读取」；如仍失败，重新打开 CostHub，再展开原始错误反馈。');
+    } finally { if(request===loadRequest.current)setLoading(false); }
+  }, [search, typeFilter, mainCat, focusedPart]);
+  useEffect(() => { if(pageActive)void load();return ()=>{loadRequest.current++;}; }, [load,pageActive]);
+  useEffect(()=>{
+    if(!pageActive)return;
+    const update=()=>void load();
+    window.addEventListener('costhub-parts-updated',update);
+    return ()=>window.removeEventListener('costhub-parts-updated',update);
+  },[load,pageActive]);
   // AI 数据工程联动：切回页面自动刷新（BOM/报价/原声等写库后可见）
   useEffect(() => {
+    if(!pageActive)return;
     const h = (e: Event) => { const d = (e as CustomEvent).detail; if (d?.page === 'parts') { load(); } };
+    const open = (event?:Event) => {
+      const id = Number((event as CustomEvent | undefined)?.detail?.id ?? sessionStorage.getItem('costhub-part-pending'));
+      if (!Number.isSafeInteger(id) || id <= 0) return;
+      sessionStorage.removeItem('costhub-part-pending');
+      setSearch(''); setProjectFilter(''); setMainCat(''); setTypeFilter(''); setSelKeys([]); setFocusedPart(id);
+    };
+    const refresh = () => void load();
+    open();
     window.addEventListener('app-page-active', h);
-    return () => window.removeEventListener('app-page-active', h);
-  }, [load]);
+    window.addEventListener('costhub-open-part-record', open);
+    window.addEventListener('costhub-part-baseline-updated', refresh);
+    return () => {
+      window.removeEventListener('app-page-active', h);
+      window.removeEventListener('costhub-open-part-record', open);
+      window.removeEventListener('costhub-part-baseline-updated', refresh);
+    };
+  }, [load,pageActive]);
 
   // ====== 项目筛选：选某项目只显示该项目 BOM 里使用的器件 ======
-  const [projectFilter, setProjectFilter] = useState<number | ''>('');
   const [allProjects, setAllProjects] = useState<any[]>([]);
   // 该项目 BOM 关联的器件 ID 集合
   const [projectPartIds, setProjectPartIds] = useState<Set<number>>(new Set());
@@ -140,6 +181,7 @@ export default function PartsLibrary() {
               name: String(name).trim(),
               model: String(d['型号'] || d['model'] || '').trim(),
               cost: parseFloat(d['成本'] || d['cost'] || d['价格'] || '0') || 0,
+              price_date: d['价格依据日期'] || d['price_date'] || '',
               specs: d['规格'] || d['specs'] || '',
               projects: d['项目'] || d['projects'] || '',
               remark: d['备注'] || d['remark'] || '',
@@ -177,11 +219,11 @@ export default function PartsLibrary() {
     const doExport = () => {
       const ws = XLSX.utils.json_to_sheet(parts.map(p => ({
         ID: p.id, 大类: p.main_category, 子类: p.sub_category,
-        名称: p.name, 型号: p.model, 成本: p.cost, 项目: p.projects, 备注: p.remark,
+        名称: p.name, 型号: p.model, 成本: p.cost, 价格依据日期: p.price_date || '', 项目: p.projects, 备注: p.remark,
       })));
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, '器件库');
-      XLSX.writeFile(wb, `器件库${hasFilter ? '_筛选结果' : ''}.xlsx`);
+      XLSX.utils.book_append_sheet(wb, ws, '器件成本基线');
+      XLSX.writeFile(wb, `器件成本基线${hasFilter ? '_筛选结果' : ''}.xlsx`);
       message.success(`已导出 ${parts.length} 条`);
     };
     if (hasFilter) {
@@ -198,9 +240,12 @@ export default function PartsLibrary() {
   };
 
   const handleSave = async () => {
-    const v = await form.validateFields();
+    const v = await validateForm(form); if (!v) return;
+    try {
     await savePart({ ...editing, ...v, main_category: v.main_category || '硬件类', sub_category: v.sub_category || '' }, true, true, 'parts_form');
-    setModalOpen(false); setEditing(null); form.resetFields(); load(); message.success('已保存');
+    const cleared = editing?.price_date && Number(editing.cost) !== Number(v.cost) && editing.price_date === v.price_date;
+    setModalOpen(false); setEditing(null); form.resetFields(); load(); message.success(cleared ? '已保存；新价格的依据日期待补，请核对后录入' : '已保存');
+    } catch(error) { reportFormError(error,form); }
   };
   const handleDelete = async (id: number) => { await deletePart(id); load(); message.success('已删除'); };
   const confirmBaseline = async (row: any) => { const evidence = priceEvidence[Number(row.id)]; if (!evidence?.low) { message.info('暂无有效价格证据，不能确认基线'); return; } await confirmPartPriceBaseline(Number(row.id), evidence.low); await load(); message.success(`已确认 ${row.name} 的物料基线价`); };
@@ -231,7 +276,7 @@ export default function PartsLibrary() {
 
   const openEdit = (record?: any) => {
     setEditing(record || null);
-    form.setFieldsValue(record ? { ...record } : { main_category: '硬件类', sub_category: '', category: '', cost: 0 });
+    form.setFieldsValue(record ? { ...record } : { main_category: '硬件类', sub_category: '', category: '', cost: 0, price_date: '' });
     setModalOpen(true);
   };
 
@@ -264,7 +309,7 @@ export default function PartsLibrary() {
 
   const handleSupplierSave = async () => {
     try {
-      const values = await supplierForm.validateFields();
+      const values = await validateForm(supplierForm); if (!values) return;
       const data = {
         ...editingSupplier,
         ...values,
@@ -289,7 +334,7 @@ export default function PartsLibrary() {
       setEditingSupplier(null);
     } catch (e) {
       console.error('Failed to save supplier:', e);
-      message.error('保存失败');
+      reportFormError(e,supplierForm);
     }
   };
 
@@ -343,7 +388,7 @@ export default function PartsLibrary() {
       load();
     } catch (e) {
       console.error('Failed to set primary supplier:', e);
-      message.error('设置失败');
+      message.error('主供应商设置遇到问题，请先核对当前供应商：'+String(e));
     }
   };
 
@@ -358,30 +403,35 @@ export default function PartsLibrary() {
   };
 
   const beginPartInlineEdit = (row: any, field: string) => {
+    if(inlinePartSaving.current)return;
+    inlinePartCancelled.current=false;
     setInlinePartCell({ id: row.id, field, value: field === 'cost' ? Number(row.cost || 0) : String(row[field] || '') });
   };
   const commitPartInlineCell = async (row: any, field: string, value: string | number) => {
-    setInlinePartCell(null);
+    if(inlinePartSaving.current || inlinePartCancelled.current)return;
+    const fail=(text:string)=>{setInlinePartCell(cell=>cell && cell.id===row.id && cell.field===field?{...cell,error:text,busy:false}:cell);message.error(text);};
     const nextValue = field === 'cost' ? Number(value) : String(value ?? '').trim();
     if (field === 'name' || field === 'model') {
-      if (!nextValue) { message.warning(`${field === 'name' ? '名称' : '型号'}不能为空`); return; }
+      if (!nextValue) { fail(`${field === 'name' ? '名称' : '型号'}不能为空，请填写原资料中的值。`); return; }
     }
-    if (field === 'cost' && !Number.isFinite(Number(nextValue))) { message.warning('成本必须是数字'); return; }
+    if (field === 'cost' && (!Number.isFinite(Number(nextValue)) || Number(nextValue)<0)) { fail('成本须为有效非负数字，请按原资料修改。');return; }
+    inlinePartSaving.current=true;setInlinePartCell(cell=>cell && cell.id===row.id && cell.field===field?{...cell,busy:true,error:''}:cell);let saved=false;
     try {
       await savePart({
         ...row,
         [field]: nextValue,
         category: field === 'main_category' ? nextValue : (row.category || row.main_category || '硬件类'),
       }, true, true, 'parts_inline');
+      saved=true;setInlinePartCell(cell=>cell && cell.id===row.id && cell.field===field?null:cell);
       await load();
-      message.success('已自动保存');
+      message.success(field === 'cost' && row.price_date && Number(row.cost) !== Number(nextValue) ? '已保存新价格，原价格日期已清空，请补充日期' : '已自动保存');
     } catch (e: any) {
-      message.error(`保存失败：${e?.message || '请重试'}`);
-      await load();
+      if(saved)message.error(`器件已保存，刷新失败：${e?.message || e}`);else fail(`字段保存遇到问题：${e?.message || e}；内容已保留，请核对后重试。`);
+    } finally {inlinePartSaving.current=false;
     }
   };
   const partCellProps = (row: any, field: string) => ({
-    className: `parts-inline-cell${inlinePartCell?.id === row.id && inlinePartCell?.field === field ? ' is-editing' : ''}`,
+    className: `parts-inline-cell${inlinePartCell && inlinePartCell.id===row.id && inlinePartCell.field===field && inlinePartCell.error?' costhub-field-error':''}${inlinePartCell?.id === row.id && inlinePartCell?.field === field ? ' is-editing' : ''}`,
     tabIndex: 0,
     onDoubleClick: () => beginPartInlineEdit(row, field),
     onKeyDown: (event: React.KeyboardEvent) => {
@@ -394,17 +444,17 @@ export default function PartsLibrary() {
     const editor = inlinePartCell;
     if (!editor || editor.id !== row.id || editor.field !== field) return fallback ?? (value == null || value === '' ? <span className="parts-inline-empty">—</span> : String(value));
     if (field === 'cost') {
-      return <InputNumber autoFocus size="small" min={0} precision={4} controls={false} value={Number(editor.value || 0)}
-        onChange={v => setInlinePartCell(cell => cell ? { ...cell, value: Number(v ?? 0) } : cell)}
-        onPressEnter={e => e.currentTarget.blur()}
-        onKeyDown={e => { if (e.key === 'Escape') setInlinePartCell(null); }}
-        onBlur={() => commitPartInlineCell(row, field, editor.value)} />;
+      return <div><InputNumber status={editor.error?'error':undefined} aria-invalid={!!editor.error} disabled={editor.busy} autoFocus size="small" min={0} precision={4} controls={false} value={Number(editor.value || 0)}
+        onChange={v => setInlinePartCell(cell => cell ? { ...cell, error:'', value: Number(v ?? 0) } : cell)}
+        onPressEnter={e => (e.target as HTMLInputElement).blur()}
+        onKeyDown={e => { if (e.key === 'Escape') {inlinePartCancelled.current=true;setInlinePartCell(null);} }}
+        onBlur={() => commitPartInlineCell(row, field, editor.value)} />{editor.error && <small className="costhub-field-help">{editor.error}</small>}</div>;
     }
-    return <Input autoFocus size="small" value={String(editor.value ?? '')}
-      onChange={e => setInlinePartCell(cell => cell ? { ...cell, value: e.target.value } : cell)}
+    return <div><Input status={editor.error?'error':undefined} aria-invalid={!!editor.error} disabled={editor.busy} type={field === 'price_date' ? 'date' : 'text'} autoFocus size="small" value={String(editor.value ?? '')}
+      onChange={e => setInlinePartCell(cell => cell ? { ...cell, error:'', value: e.target.value } : cell)}
       onPressEnter={e => e.currentTarget.blur()}
-      onKeyDown={e => { if (e.key === 'Escape') setInlinePartCell(null); }}
-      onBlur={() => commitPartInlineCell(row, field, editor.value)} />;
+      onKeyDown={e => { if (e.key === 'Escape') {inlinePartCancelled.current=true;setInlinePartCell(null);} }}
+      onBlur={() => commitPartInlineCell(row, field, editor.value)} />{editor.error && <small className="costhub-field-help">{editor.error}</small>}</div>;
   };
 
   const cols = [
@@ -414,8 +464,9 @@ export default function PartsLibrary() {
     { title: '名称', dataIndex: 'name', width: 200, ellipsis: true, onCell: (r: any) => partCellProps(r, 'name'), render: (v: string, r: any) => renderPartInline(r, 'name', v) },
     { title: '型号', dataIndex: 'model', width: 160, ellipsis: true, onCell: (r: any) => partCellProps(r, 'model'), render: (v: string, r: any) => renderPartInline(r, 'model', v) },
     { title: '最近参考价(¥)', dataIndex: 'cost', width: 120, align: 'right' as const, onCell: (r: any) => partCellProps(r, 'cost'), render: (v: number, r: any) => <Tooltip title="兼容显示值，不作为正式基线；正式基线需确认价格证据">{renderPartInline(r, 'cost', v, <span style={{ fontFamily: 'monospace', fontWeight: 500 }}>{Number(v || 0).toFixed(4)}</span>)}</Tooltip> },
-    { title: '有效报价区间', width: 140, align: 'right' as const, render: (_: any, r: any) => { const e = priceEvidence[Number(r.id)]; return e ? `¥${e.low.toFixed(4)} ~ ¥${e.high.toFixed(4)}` : '暂无报价证据'; } },
-    { title: '最新价', width: 90, align: 'right' as const, render: (_: any, r: any) => priceEvidence[Number(r.id)] ? `¥${priceEvidence[Number(r.id)].latest.toFixed(4)}` : '—' },
+    { title: '价格依据日期', dataIndex: 'price_date', width: 145, onCell: (r: any) => partCellProps(r, 'price_date'), render: (v: string, r: any) => renderPartInline(r, 'price_date', v, v || <span className="parts-inline-empty">日期待补</span>) },
+    { title: '有效报价区间', width: 140, align: 'right' as const, render: (_: any, r: any) => { const e = priceEvidence[Number(r.id)]; return e?.low != null && e?.high != null ? `¥${e.low.toFixed(4)} ~ ¥${e.high.toFixed(4)}` : '暂无报价证据'; } },
+    { title: '最新价', width: 90, align: 'right' as const, render: (_: any, r: any) => {const latest=priceEvidence[Number(r.id)]?.latest;return latest!=null ? `¥${latest.toFixed(4)}` : '—';} },
     { title: '基线价', width: 130, align: 'right' as const, render: (_: any, r: any) => { const e = priceEvidence[Number(r.id)]; return e?.baseline != null ? <span style={{ color: '#15803D' }}>¥{e.baseline.toFixed(4)}</span> : e?.low ? <Button type="link" size="small" onClick={() => void confirmBaseline(r)}>确认最低 ¥{e.low.toFixed(4)}</Button> : '未确认'; } },
     { title: '来源数', width: 70, align: 'center' as const, render: (_: any, r: any) => priceEvidence[Number(r.id)]?.sourceCount || 0 },
     { title: '规格', dataIndex: 'specs', width: 220, ellipsis: true, onCell: (r: any) => partCellProps(r, 'specs'), render: (v: string, r: any) => renderPartInline(r, 'specs', v) },
@@ -452,11 +503,12 @@ export default function PartsLibrary() {
 
   return (
     <div>
-      <div className="page-title"><ToolOutlined /> 器件库</div>
-      <div className="content-card">
+      <div className="page-title"><ToolOutlined /> 器件成本基线</div>
+      <div className="content-card" ref={readTarget}>
         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
           <Space wrap>
-            <Input prefix={<SearchOutlined />} placeholder="搜索..." value={search} onChange={e => setSearch(e.target.value)} style={{ width: 200 }} allowClear />
+            <Input prefix={<SearchOutlined />} placeholder="搜索..." value={search} onChange={e => {setFocusedPart(undefined);setSearch(e.target.value);}} style={{ width: 200 }} allowClear />
+            {focusedPart && <Button size="small" onClick={() => setFocusedPart(undefined)}>查看全部器件</Button>}
             <Select placeholder="大类" value={mainCat || undefined} onChange={handleMainCatChange} allowClear style={{ width: 110 }} options={mainCats.map(c => ({ label: c, value: c }))} />
             <Select placeholder="子类" value={typeFilter || undefined} onChange={v => setTypeFilter(v || '')} allowClear style={{ width: 130 }} options={subCatOptions} />
             {/* 项目筛选：选某项目只显示关联该项目的器件 */}
@@ -468,7 +520,8 @@ export default function PartsLibrary() {
               options={allProjects.map((p: any) => ({ label: `${p.code} · ${p.name}`, value: p.id }))}
             />
           </Space>
-          <Space>
+          <Space wrap>
+            <Button icon={<ReloadOutlined />} onClick={()=>void load()} loading={loading}>重新读取</Button>
             <Upload beforeUpload={handleImport} showUploadList={false}><Button icon={<UploadOutlined />}>导入Excel</Button></Upload>
             <Button icon={<DownloadOutlined />} onClick={downloadPartsTemplate}>模板</Button>
             <Button icon={<DownloadOutlined />} onClick={handleExport}>导出Excel</Button>
@@ -501,6 +554,7 @@ export default function PartsLibrary() {
             <Col span={12}><Form.Item label="型号" name="model" rules={[{ required: true }]}><Input /></Form.Item></Col>
           </Row>
           <Form.Item label="成本" name="cost"><InputNumber style={{ width: '100%' }} min={0} precision={4} prefix="¥" /></Form.Item>
+          <Form.Item label="价格依据日期" name="price_date" extra="填写当前参考价的原报价或生效日期；未知留空。改价若沿用旧日期会清空，需重新补录。" rules={[{ validator: async (_, value) => { priceDate(value); } }]}><Input type="date" /></Form.Item>
           <Form.Item label="规格参数" name="specs"><Input.TextArea rows={2} /></Form.Item>
           <Row gutter={16}>
             <Col span={12}><Form.Item label="使用项目" name="projects"><Input placeholder="逗号分隔" /></Form.Item></Col>
@@ -591,7 +645,7 @@ export default function PartsLibrary() {
                     fontWeight: 500,
                     color: isLowest ? '#10B981' : isHighest ? '#EF4444' : undefined
                   }}>
-                    ¥{v?.toFixed(2)}
+                    ¥{formatMoney(v)}
                   </span>
                 );
               }
@@ -702,11 +756,11 @@ export default function PartsLibrary() {
                   <div>
                     <span style={{ color: '#64748B', marginRight: 8 }}>价格区间:</span>
                     <span style={{ fontFamily: 'monospace', fontWeight: 500, color: '#10B981' }}>
-                      ¥{minPrice.toFixed(2)}
+                      ¥{formatMoney(minPrice)}
                     </span>
                     <span style={{ margin: '0 8px', color: '#94A3B8' }}>~</span>
                     <span style={{ fontFamily: 'monospace', fontWeight: 500, color: '#EF4444' }}>
-                      ¥{maxPrice.toFixed(2)}
+                      ¥{formatMoney(maxPrice)}
                     </span>
                   </div>
                 </div>
@@ -718,7 +772,7 @@ export default function PartsLibrary() {
                       fontWeight: 600,
                       color: Math.abs(totalShare - 100) < 0.01 ? '#10B981' : (totalShare > 100 ? '#EF4444' : '#F59E0B')
                     }}>
-                      {totalShare.toFixed(2)}%
+                      {formatMoney(totalShare)}%
                     </span>
                     {Math.abs(totalShare - 100) < 0.01 && <CheckOutlined style={{ color: '#10B981', marginLeft: 8 }} />}
                     {totalShare > 100 && <span style={{ color: '#EF4444', marginLeft: 8, fontSize: 12 }}>超出100%</span>}
@@ -727,7 +781,7 @@ export default function PartsLibrary() {
                   <div>
                     <span style={{ color: '#64748B', marginRight: 8 }}>加权成本:</span>
                     <span style={{ fontSize: 18, fontWeight: 700, color: '#CF0A2C', fontFamily: 'monospace' }}>
-                      ¥{weightedPrice.toFixed(2)}
+                      ¥{formatMoney(weightedPrice)}
                     </span>
                   </div>
                 </div>
@@ -757,3 +811,4 @@ export default function PartsLibrary() {
     </div>
   );
 }
+import {usePageActivity} from '../pageActivity';

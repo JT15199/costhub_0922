@@ -9,7 +9,7 @@ export interface CostQuerySpec {
   limit?: number;
 }
 
-export type EvidenceRefType = 'project' | 'bom' | 'part' | 'quote_batch' | 'quote_line' | 'snapshot' | 'history' | 'target';
+export type EvidenceRefType = 'project' | 'bom' | 'part' | 'competitor' | 'supplier' | 'quote_batch' | 'quote_line' | 'snapshot' | 'history' | 'target';
 
 export interface EvidenceRef {
   refType: EvidenceRefType;
@@ -164,11 +164,26 @@ export interface ToolCall {
 export interface RunContext {
   runId?: string;
   pageContext?: { page: string; projectId?: number; selectedIds?: number[] };
+  confirmed?: boolean;
+  actionId?: string;
+  previewToken?: string;
+  signal?: AbortSignal;
 }
 
 export interface ExecuteToolOptions {
+  delegateTask?: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<{ ok: boolean; text: string; result?: AiToolResult<unknown>; failureKind?: 'blocked' | 'failed' | 'cancelled' }>;
   confirmed?: boolean;
+  actionId?: string;
+  previewToken?: string;
   networkTrace?: import('./networkTrace').AiNetworkTraceSink;
+  signal?: AbortSignal;
+  approvalContext?: {
+    sessionId?: string;
+    runId?: string;
+    messageId?: string;
+    requestId?: string;
+    sourceType?: 'user_message' | 'retrieval' | 'tool_request' | 'background_task';
+  };
 }
 
 export interface BomCostRow {
@@ -236,6 +251,16 @@ export function groupBomCost(rows: BomCostRow[], dimension: 'module' | 'main_cat
   for (const row of rows) {
     const key = String(row[dimension === 'module' ? 'module_name' : dimension] || (dimension === 'module' ? '未分模块' : '未分类'));
     groups.set(key, (groups.get(key) || 0) + bomExtendedCost(row));
+  }
+  return groups;
+}
+
+export function groupBomCostStrict(rows: BomCostRow[], dimension: 'module' | 'main_category' | 'sub_category'): Map<string, number | null> {
+  const groups = new Map<string, number | null>();
+  for (const row of rows) {
+    const key = String(row[dimension === 'module' ? 'module_name' : dimension] || (dimension === 'module' ? '未分模块' : '未分类'));
+    const value = bomExtendedCostStrict(row);
+    groups.set(key, value === null || groups.get(key) === null ? null : (groups.get(key) ?? 0) + value);
   }
   return groups;
 }

@@ -1,27 +1,27 @@
 {
   "schemaVersion": 1,
   "description": "lint 基线：只允许减少，不允许新增。由 lint-gate.mjs 强制。改动 lint 配置或修掉债务后，请同步下调本文件并在 PR 中说明。",
-  "capturedAt": "2026-09-22",
-  "capturedAtCommit": "quality-harness-v1 (453ef2b)",
+  "capturedAt": "2026-09-23",
+  "capturedAtCommit": "0cf68322ed0fc8794a4cd81450136ed8b0f50322 (dirty working tree)",
   "command": "npm run lint",
   "gate": {
-    "errors": 113,
-    "warnings": 149,
-    "total": 262
+    "errors": 6,
+    "warnings": 148,
+    "total": 154
   },
   "sourceSubset": {
     "command": "npx eslint src tests",
     "errors": 6,
-    "warnings": 149,
-    "total": 155,
-    "note": "真实代码债口径（排除被 gitignore 的 .build-portable/ 打包产物）。仅作趋势记录，不作为闸门。"
+    "warnings": 148,
+    "total": 154,
+    "note": "源码与测试的真实代码债口径；构建缓存及 artifacts/quality 测试产物由 eslint.config.js 忽略。"
   },
   "knownDebt": {
-    "buildPortableParsingErrors": 107,
-    "note_buildPortable": "eslint 扫描 .build-portable/ 下的 Tauri 打包产物产生的 Parsing error。属配置噪声，不是源码问题。修法是往 eslint.config.js 的 globalIgnores 加入该目录 —— 那属于生产配置变更，留待独立的 lint clean-up 轮次处理。",
+    "buildPortableParsingErrors": 0,
+    "note_buildPortable": "eslint.config.js 的 globalIgnores 排除 .build-portable/ Tauri 产物与 artifacts/quality 合成测试产物，避免将生成内容作为源码解析。",
     "sourceErrors": "6 个 react-hooks「Cannot access refs during render」，位于 src 源码。",
     "topWarningRules": {
-      "no-useless-assignment": 38,
+      "no-useless-assignment": 37,
       "react-hooks/exhaustive-deps": 29,
       "no-useless-escape": 15,
       "prefer-const": 13

@@ -1,8 +1,10 @@
+import { formatMoney } from '../formatMoney';
+import { message, validateForm } from '../uiFeedback';
 import { useEffect, useState } from 'react';
 import DataTable from '../components/DataTable';
-import { Table, Select, Space, Button, Row, Col, Modal, Form, Input, InputNumber, Tag, Slider, message, Popconfirm, Tabs } from 'antd';
+import { Table, Select, Space, Button, Row, Col, Modal, Form, Input, InputNumber, Tag, Slider, Popconfirm, Tabs } from 'antd';
 import { EditOutlined, DeleteOutlined, SettingOutlined, LineChartOutlined, SearchOutlined, AimOutlined, DollarOutlined } from '@ant-design/icons';
-import ReactECharts from 'echarts-for-react/esm/core';
+import ReactECharts from '../components/InteractiveChart';
 import echarts from '../echartsSetup';
 import { getProjects, getProjectBOMs, getCompetitors, getCompetitorBOMs, getFeatures, saveFeature, deleteFeature, getScores, saveScore } from '../db';
 import { chartTooltip, chartAxisStyle, chartGrid, chartTextMuted, chartSplitLine, barGradient } from '../chartTheme';
@@ -66,7 +68,7 @@ export default function Compare() {
   const bTotal = Object.values(bByCat).reduce((s, v) => s + v, 0);
 
   const handleSaveFeat = async () => {
-    const v = await featForm.validateFields();
+    const v = await validateForm(featForm); if (!v) return;
     await saveFeature({ ...editFeat, ...v });
     setFeatModal(false); setEditFeat(null); setFeatures(await getFeatures('custom'));
     message.success('特性已保存');
@@ -203,9 +205,9 @@ export default function Compare() {
                         { key: '_t', cat: '合计', a: aTotal, b: bTotal, diff: aTotal - bTotal }
                       ]} columns={[
                         { title: '大类', dataIndex: 'cat', render: (v: string) => <b>{v}</b> },
-                        { title: aName, dataIndex: 'a', align: 'right' as const, render: (v: number) => `¥${v.toFixed(2)}` },
-                        { title: bName, dataIndex: 'b', align: 'right' as const, render: (v: number) => `¥${v.toFixed(2)}` },
-                        { title: '差异', dataIndex: 'diff', align: 'right' as const, render: (v: number) => <span style={{ color: v > 0 ? '#CF0A2C' : v < 0 ? '#10B981' : '#64748B', fontWeight: 600 }}>¥{v.toFixed(2)}</span> },
+                        { title: aName, dataIndex: 'a', align: 'right' as const, render: (v: number) => `¥${formatMoney(v)}` },
+                        { title: bName, dataIndex: 'b', align: 'right' as const, render: (v: number) => `¥${formatMoney(v)}` },
+                        { title: '差异', dataIndex: 'diff', align: 'right' as const, render: (v: number) => <span style={{ color: v > 0 ? '#CF0A2C' : v < 0 ? '#10B981' : '#64748B', fontWeight: 600 }}>¥{formatMoney(v)}</span> },
                       ]} rowKey="key" size="small" pagination={false}
                         onRow={(r) => r.key === '_t' ? { style: { fontWeight: 700, background: '#F8FAFC' } } : {}} />
                     </div>

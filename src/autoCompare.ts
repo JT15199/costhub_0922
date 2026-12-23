@@ -1,5 +1,6 @@
+import { formatMoney } from './formatMoney';
 // 报价比对后台识别引擎（v2.3.19+，App 级全局调用）
-// 空闲自动 / 导入改价后自动 / 打开项目页自动：全品类扫描，指纹命中跳过，发现差异情报落 part_insights
+// 导入、改价后只识别受影响品类；无定时扫描，指纹命中跳过，差异情报落 part_insights。
 // 数据安全：全程本地（Ollama 流式经 Rust 代理），无任何云端调用；未配置模型或 Ollama 未运行 → 静默跳过
 // 2026-08-17 v3 升级（用户反馈）：
 //   ① AI 输入排除"完全同名同型号"行（确定同一物料由规则组覆盖，AI 只认"看起来差不多但写法不同"的）
@@ -9,6 +10,8 @@
 import { getProjects, getProjectBOMs, getPartAliases, getCompareCache, saveCompareCache, upsertInsight, normalizePartName, getSetting, getPartsSpecsMap } from './db';
 import { startOllamaStream, logLocalAICall } from './ollama';
 import { invoke } from '@tauri-apps/api/core';
+import { getLocalBackend, localModelsPath } from './localBackend';
+import { normalizeLocalAiBaseUrl } from './securityPolicy';
 import { bomExtendedCostStrict } from './ai/contracts';
 
 export const partKey = (r: any) => `${normalizePartName(r.name)}|${normalizePartName(r.model)}`;
@@ -52,7 +55,7 @@ export function dimensionAnalysis(rows: { project?: string; name?: string; model
   if (dims.length < 2) return null;
   const sorted = [...dims].sort((a: any, b: any) => a.unitCost - b.unitCost);
   const med = sorted[Math.floor(sorted.length / 2)].unitCost;
-  const parts = dims.map((d: any) => `${d.row.project || '?'} ${d.label} ¥${(Number(d.row.cost) || 0).toFixed(2)}（¥${d.unitCost.toFixed(4)}/cm²）`);
+  const parts = dims.map((d: any) => `${d.row.project || '?'} ${d.label} ¥${formatMoney((Number(d.row.cost) || 0))}（¥${d.unitCost.toFixed(4)}/cm²）`);
   const note = `📐 按同样尺寸评估：参考单位面积 ¥${med.toFixed(4)}/cm²（中位）—— ` + parts.join(' / ');
   return { note };
 }
@@ -119,10 +122,11 @@ function parseAiGroups(text: string, ungrouped: any[]): any[] {
 }
 
 // 单次 AI 识别（返回疑似组；失败抛错由调用方决定重试）
-export async function runAiIdentifyOnce(rows: any[], aliases: any[]): Promise<any[]> {
+export async function runAiIdentifyOnce(rows: any[], aliases: any[], signal?: AbortSignal): Promise<any[]> {
+  if (signal?.aborted) throw new Error('后台识别已取消');
   const url = await getSetting('local_ai_base_url', 'http://localhost:11434');
   const model = await getSetting('local_ai_model', '');
-  if (!model) throw new Error('未配置本地模型——请在 系统设置 → 连接设置 配置 Ollama 模型');
+  if (!model) throw new Error('未配置本地模型——请在 系统设置 → 连接设置 选择当前服务提供的模型');
   const aliasSet = new Set<string>();
   aliases.filter((a: any) => a.source === 'user_confirmed').forEach((a: any) => aliasSet.add(`${normalizePartName(a.alias_name)}|${normalizePartName(a.alias_model)}`));
   const negSet = new Set(aliases.filter((a: any) => a.source === 'marked_different' && a.alias_name.startsWith('#NEG#')).map((a: any) => a.alias_name.slice(5)));
@@ -164,8 +168,8 @@ export async function runAiIdentifyOnce(rows: any[], aliases: any[]): Promise<an
       [{ role: 'system', content: sysPrompt }, { role: 'user', content: userPrompt }],
       t => { full += t; }, () => {},
       () => finish(resolve), e => finish(() => reject(new Error(e))),
-      { endpoint: 'native', json: false, think: false, num_predict: 16384, temperature: 0.2 },
-    ).then(fn => { cleanupFn = fn; }).catch(() => { /* 错误会走 onError */ });
+      { endpoint: 'native', json: false, think: false, num_predict: 16384, temperature: 0.2, signal },
+    ).then(fn => { cleanupFn = fn; }).catch(error => finish(() => reject(error instanceof Error ? error : new Error(String(error)))));
   });
   const groups = parseAiGroups(full, ungrouped)
     .filter((g: any) => { const gk = g.rows.map((r: any) => partKey(r)).sort().join(';'); return !negSet.has(gk); });
@@ -221,56 +225,49 @@ export function buildInsights(aiGroups: any[], rows: any[], aliases: any[]): any
   return out;
 }
 
-export interface AutoCompareResult { scanned: number; insights: number; failed: number; remaining: number; }
+export interface AutoCompareResult { scanned: number; insights: number; failed: number; remaining: number; nextOffset?: number; }
+export type CompareScope = { projectIds?: number[]; categories?: string[]; offset?: number };
 
 /**
  * 全品类后台识别。跳过条件（返回 null，静默）：未配置模型 / Ollama 未运行 / 无 ≥2 项目的品类。
  * onProgress：进度回调（done/total/current）。
  * 识别失败自动重试一次；单模块失败计入 failed 不阻塞队列。
  */
-export async function runAutoCompare(onProgress?: (p: { done: number; total: number; current: string; remaining?: number }) => void): Promise<AutoCompareResult | null> {
+export async function runAutoCompare(onProgress?: (p: { done: number; total: number; current: string; remaining?: number }) => void, signal?: AbortSignal, scope?: CompareScope): Promise<AutoCompareResult | null> {
+  if (signal?.aborted) return null;
   const model = await getSetting('local_ai_model', '');
   if (!model) return null;
-  // Ollama 运行探测：走 Rust http_get 代理（浏览器 fetch 会被 CORS 拦截——localhost:11434 无 Access-Control-Allow-Origin 头）；不可用则静默跳过
-  const base = (await getSetting('local_ai_base_url', 'http://localhost:11434')).replace(/\/$/, '');
-  // 探测：配置 localhost 时先试 127.0.0.1（IP 字面量绕过公司代理/DNS，避免 localhost 被转发到代理 → 504），失败再试配置地址
-  const candidates = [...new Set([
-    ...(base.includes('localhost') ? ['http://127.0.0.1:11434'] : []),
-    base,
-    'http://127.0.0.1:11434',
-  ])];
-  let reachable = false;
-  for (const u of candidates) {
-    try {
-      const r = await invoke<{ status: number; success: boolean }>('http_get', { request: { url: u + '/api/tags', headers: {}, body: null } });
-      if (r?.success) { reachable = true; break; }
-    } catch { /* 试下一个 */ }
-  }
-  if (!reachable) return null;
+  const backend = await getLocalBackend();
+  const base = normalizeLocalAiBaseUrl(await getSetting('local_ai_base_url', backend !== 'ollama' ? 'http://127.0.0.1:8080' : 'http://localhost:11434'));
   const projs = await getProjects('', '', '');
-  const cats = [...new Set(projs.filter((p: any) => !p.is_deleted).map((p: any) => p.category || '未分类'))];
+  const changedCats = scope && new Set([...(scope.categories || []), ...projs.filter(p => scope.projectIds?.includes(p.id)).map(p => p.category || '未分类')]);
+  const cats = [...new Set(projs.filter((p: any) => !p.is_deleted && (!changedCats || changedCats.has(p.category || '未分类'))).map((p: any) => p.category || '未分类'))];
+  const bomRows = new Map<number, any[]>();
   const jobs: { cat: string; mod: string; projs: any[] }[] = [];
   for (const cat of cats) {
-    const sameCat = projs.filter((p: any) => (p.category || '未分类') === cat);
+    const sameCat = projs.filter((p: any) => !p.is_deleted && (p.category || '未分类') === cat);
     if (sameCat.length < 2) continue;
     const mods = new Set<string>();
     for (const p of sameCat) {
       const boms = await getProjectBOMs(p.id);
+      if (signal?.aborted) return null;
+      bomRows.set(p.id, boms);
       boms.forEach((b: any) => { if (b.module_name) mods.add(b.module_name); });
     }
     mods.forEach(m => jobs.push({ cat, mod: m, projs: sameCat }));
   }
   if (jobs.length === 0) return { scanned: 0, insights: 0, failed: 0, remaining: 0 };
   // 分批识别：每轮最多识别 BATCH_SIZE 个"需要 AI"的模块（缓存命中秒过不计批容量）。
-  // 一轮跑完即停，App 60 秒轮询自动续下一批 → 结果渐进出现，不会一次转半天；单模块超时/失败跳过不阻塞。
+  // 本次变更按游标续批，失败模块只处理本轮一次；前台对话仍可打断。
   const BATCH_SIZE = 3;
-  let failCount = 0, insightTotal = 0, scannedCount = 0, aiBatch = 0, i = 0;
+  let failCount = 0, insightTotal = 0, scannedCount = 0, aiBatch = 0, i = Math.max(0, scope?.offset || 0), serviceChecked = false;
   for (; i < jobs.length && aiBatch < BATCH_SIZE; i++) {
+    if (signal?.aborted) return null;
     const { cat, mod, projs } = jobs[i];
     try {
       const rows: any[] = [];
       for (const p of projs) {
-        const boms = await getProjectBOMs(p.id);
+        const boms = bomRows.get(p.id) || [];
         boms.filter((b: any) => b.module_name === mod).forEach((b: any) => {
           const extended = bomExtendedCostStrict(b);
           const quantity = Number(b.quantity);
@@ -290,25 +287,36 @@ export async function runAutoCompare(onProgress?: (p: { done: number; total: num
       if (!needsAI) {
         try { groups = JSON.parse(cache.result_json); } catch { groups = []; }
       } else {
+        if (!serviceChecked) {
+          try {
+            const r = await invoke<{ success: boolean }>('http_get', { request: { url: base + localModelsPath(backend), headers: {}, body: null, backend } });
+            if (!r?.success || signal?.aborted) return null;
+          } catch { return null; }
+          serviceChecked = true;
+        }
         aiBatch++; // 计入批容量（无论成败，防止坏模块占满整轮）
         // ⚠️ 只对"真正需要 AI 识别"的模块报进度（2026-08-17 修复：缓存全命中时不再闪现"正在识别"进度条/任务广播）
         onProgress?.({ done: i, total: jobs.length, current: mod, remaining: jobs.length - i });
         try {
-          groups = await runAiIdentifyOnce(rows, aliases);
+          groups = await runAiIdentifyOnce(rows, aliases, signal);
         } catch (e: any) {
+          if (signal?.aborted) return null;
           if (String(e?.message || '').includes('超时')) throw e; // 超时是模型太慢，直接跳过不重试
-          groups = await runAiIdentifyOnce(rows, aliases); // 其他偶发错误自动重试一次
+          groups = await runAiIdentifyOnce(rows, aliases, signal); // 其他偶发错误自动重试一次
         }
+        if (signal?.aborted) return null;
         await saveCompareCache(cat, mod, fp, JSON.stringify(groups));
         onProgress?.({ done: i + 1, total: jobs.length, current: mod, remaining: jobs.length - i - 1 });
       }
+      if (signal?.aborted) return null;
       const ins = buildInsights(groups, rows, aliases);
-      insightTotal += ins.length;
-      await upsertInsight(cat, mod, JSON.stringify(ins));
+      // 只有实际保存的新证据才触发 App 提醒；缓存中的旧结果不算新发现。
+      insightTotal += await upsertInsight(cat, mod, JSON.stringify(ins));
       scannedCount++;
     } catch {
+      if (signal?.aborted) return null;
       failCount++;
     }
   }
-  return { scanned: scannedCount, insights: insightTotal, failed: failCount, remaining: Math.max(0, jobs.length - i) };
+  return { scanned: scannedCount, insights: insightTotal, failed: failCount, remaining: Math.max(0, jobs.length - i), nextOffset: i };
 }

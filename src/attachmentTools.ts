@@ -19,20 +19,34 @@ export async function extractPdfText(buf: ArrayBuffer): Promise<string> {
   const pdfjs = await import('pdfjs-dist');
   (pdfjs as any).GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
   const doc = await (pdfjs as any).getDocument({ data: buf }).promise;
-  let text = '';
-  for (let i = 1; i <= Math.min(doc.numPages || 1, 20); i++) {
-    const page = await doc.getPage(i);
-    const tc = await page.getTextContent();
-    let lastY: number | null = null; let line = '';
-    for (const item of (tc.items || []) as any[]) {
-      const y = item.transform?.[5] || 0;
-      if (lastY !== null && Math.abs(y - lastY) > 2) { if (line.trim()) text += line.trim() + '\n'; line = ''; }
-      line += (item.str || '') + ' ';
-      lastY = y;
+  try {
+    if (!Number.isInteger(doc.numPages) || doc.numPages < 1) throw new Error('PDF 没有可读页面，请核对原文件');
+    if (doc.numPages > 500) throw new Error(`PDF 共 ${doc.numPages} 页，单次最多完整读取 500 页，请按章节拆分；未只取前 20 页`);
+    const pages: string[] = [];
+    let bytes = 0;
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      try {
+        const tc = await page.getTextContent();
+        let lastY: number | null = null, line = '';
+        const lines: string[] = [];
+        for (const item of (tc.items || []) as any[]) {
+          if (typeof item.str !== 'string') continue;
+          const y = item.transform?.[5] ?? 0;
+          if (lastY !== null && Math.abs(y - lastY) > 2) { if (line.trim()) lines.push(line.trim()); line = ''; }
+          line += item.str + ' ';
+          lastY = y;
+          if (item.hasEOL) { if (line.trim()) lines.push(line.trim()); line = ''; lastY = null; }
+        }
+        if (line.trim()) lines.push(line.trim());
+        const text = `【第${i}页】\n${lines.join('\n') || '此页没有可提取文字，可能为扫描图片；请另拖入该页截图用本地视觉识别'}\n`;
+        bytes += new TextEncoder().encode(text).length;
+        if (bytes > 20 * 1024 * 1024) throw new Error('PDF 文字超过 20 MiB，请按章节拆分后重试；未截断内容');
+        pages.push(text);
+      } finally { page.cleanup(); }
     }
-    if (line.trim()) text += line.trim() + '\n';
-  }
-  return text;
+    return pages.join('\n');
+  } finally { await doc.destroy(); }
 }
 
 /** OCR 图片识别：worker、WASM 引擎、语言包全部随应用打包，不触发 CDN。 */

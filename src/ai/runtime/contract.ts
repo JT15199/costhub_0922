@@ -13,8 +13,6 @@
 //
 // 约束：本文件**只放类型与纯常量**，不放任何逻辑，便于被任意层安全引用。
 
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
-
 import type { AiToolResult } from '../contracts';
 import type { AiGatewayRoute, AiGatewayTraceEvent } from '../gateway';
 import type { PrivacyDecision } from '../privacyRouter';
@@ -81,6 +79,13 @@ export interface AgentRequest {
   options: AgentRunOptions;
 }
 
+/** Opaque persisted message shape shared by runtimes; its content belongs to the adapter. */
+export interface RuntimeStoredMessage {
+  id?: string;
+  role: string;
+  content?: unknown;
+}
+
 /**
  * 底层运行参数。
  *
@@ -95,7 +100,7 @@ export interface AgentRunOptions {
   systemPrompt: string;
   tools: AgentToolLike[];
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
-  agentMessages?: AgentMessage[];
+  agentMessages?: RuntimeStoredMessage[];
   execution?: unknown;
   think?: boolean;
   contextWindow?: number;
@@ -142,6 +147,8 @@ export interface AgentToolLike {
 /** 事件公共字段。 */
 interface RuntimeEventBase {
   runId: string;
+  /** CostHub session id, present on bridge events that cross the runtime boundary. */
+  sessionId?: number;
   /** 事件序号，从 0 单调递增；用于跨会话回放与去重。 */
   seq: number;
   at: number;
@@ -154,11 +161,17 @@ interface RuntimeEventBase {
  * 每个事件都保留了原始 payload，便于 UI 与审计各自取用。
  */
 export type RuntimeEvent =
+  | (RuntimeEventBase & { type: 'status'; status: 'starting' | 'ready' | 'running' | 'retrying' | 'idle'; detail: string; partialText?: string })
+  | (RuntimeEventBase & { type: 'cancelled'; cancellation: 'process-terminated'; partialText: string })
+  | (RuntimeEventBase & { type: 'tool_proposal'; actionId: string; toolId: 'save_worklog'; args: Record<string, unknown> })
+  | (RuntimeEventBase & { type: 'tool_request'; requestId: string; toolId: string; args: Record<string, unknown> })
   | (RuntimeEventBase & { type: 'stage'; stage: AgentStage; status: AgentStageStatus; detail?: unknown })
   | (RuntimeEventBase & { type: 'privacy'; decision: PrivacyDecision })
   | (RuntimeEventBase & { type: 'route'; route: AiGatewayRoute; provider: string; model: string })
   | (RuntimeEventBase & { type: 'round'; round: number })
   | (RuntimeEventBase & { type: 'thought'; text: string })
+  | (RuntimeEventBase & { type: 'subagent'; agentId: string; eventType: string; payload: Record<string, unknown> })
+  | (RuntimeEventBase & { type: 'dsh_context'; payload: Record<string, unknown> })
   | (RuntimeEventBase & { type: 'token'; text: string })
   | (RuntimeEventBase & { type: 'tool_start'; toolId: string; args: unknown; callId: string })
   | (RuntimeEventBase & { type: 'tool_progress'; toolId: string; text: string; callId: string })
@@ -206,7 +219,7 @@ export interface AgentResult {
   /** 模型轮次。 */
   rounds: number;
   /** 完整消息轨迹（供持久化）。 */
-  messages: AgentMessage[];
+  messages: RuntimeStoredMessage[];
   /** 结束后的结构化工作状态。 */
   workingState: WorkingState;
   /** 本次运行的上下文预算实况（见 budget.ts）。 */

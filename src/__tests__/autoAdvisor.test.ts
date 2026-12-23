@@ -8,7 +8,7 @@ const NOW = new Date('2026-08-14T10:00:00');
 function baseInput(): RuleInput {
   return {
     projects: [
-      { id: 1, code: 'P1', name: '项目一', project_type: '在研', created_at: '2026-01-01 10:00:00' },
+      { id: 1, code: 'P1', name: '项目一', quote_date: '2026-01-10', project_type: '在研', created_at: '2026-01-01 10:00:00' },
       { id: 2, code: 'P2', name: '项目二', project_type: '在研', created_at: '2026-08-01 10:00:00' },
     ],
     bomsByProject: {
@@ -18,11 +18,10 @@ function baseInput(): RuleInput {
       ],
       2: [{ part_id: 13, part_name: '外壳', part_model: 'S1', part_cost: 20, quantity: 1, main_category: '结构类' }],
     },
-    snapshotLastAt: { 1: '2026-01-15 10:00:00' }, // P1 快照 7 个月前
     parts: [
-      { id: 11, name: '屏', model: 'M270', cost: 300, updated_at: '2026-01-10 10:00:00', main_category: '硬件类' },
-      { id: 12, name: 'PCB', model: 'B100', cost: 160, updated_at: '2026-08-10 10:00:00', main_category: '硬件类' },
-      { id: 13, name: '外壳', model: 'S1', cost: 20, updated_at: '2026-08-10 10:00:00', main_category: '结构类' },
+      { id: 11, name: '屏', model: 'M270', cost: 300, price_date: '2026-01-10', updated_at: '2026-01-10 10:00:00', main_category: '硬件类' },
+      { id: 12, name: 'PCB', model: 'B100', cost: 160, price_date: '2026-08-10', updated_at: '2026-08-10 10:00:00', main_category: '硬件类' },
+      { id: 13, name: '外壳', model: 'S1', cost: 20, price_date: '2026-08-10', updated_at: '2026-08-10 10:00:00', main_category: '结构类' },
       { id: 14, name: '小螺丝', model: 'X1', cost: 0.05, updated_at: '2026-01-01 10:00:00', main_category: '结构类' }, // 低于大额阈值，不应出现
     ],
     suppliersByPart: {
@@ -44,7 +43,7 @@ describe('daysBetween', () => {
 });
 
 describe('buildRuleCandidates', () => {
-  it('项目成本长期未变动（快照 >60 天）→ 提醒，且含大额物料 top3', () => {
+  it('整机报价日期超过90天→ 提醒，且含大额物料 top3', () => {
     const out = buildRuleCandidates(baseInput());
     const spc = out.filter(c => c.insight_type === 'stale_project_cost');
     expect(spc.length).toBe(1);
@@ -54,19 +53,19 @@ describe('buildRuleCandidates', () => {
     expect(spc[0].prompt).toContain('资深成本经理');
   });
 
-  it('新项目（快照不久）不提醒', () => {
+  it('整机报价日期近期不提醒', () => {
     const input = baseInput();
-    input.snapshotLastAt[1] = '2026-08-10 10:00:00';
+    input.projects[0].quote_date = '2026-08-10';
     const out = buildRuleCandidates(input);
     expect(out.filter(c => c.insight_type === 'stale_project_cost').length).toBe(0);
   });
 
-  it('大额物料 90 天未调价 → 提醒；小物料不提醒', () => {
-    const out = buildRuleCandidates(baseInput());
-    const spp = out.filter(c => c.insight_type === 'stale_part_price');
-    expect(spp.length).toBe(1); // 只有屏（PCB 8月10日更新过）
-    expect(spp[0].ref_id).toBe(11);
-    expect(spp[0].title).toContain('300');
+  it('器件再多也不逐项生成时间提醒，只有一条整机复核', () => {
+    const input = baseInput();
+    input.parts = Array.from({ length: 1000 }, (_, i) => ({ id:i+100, name:'器件'+i, cost:100, price_date:'2026-01-01' }));
+    const out = buildRuleCandidates(input);
+    expect(out.filter(c => c.insight_type === 'stale_part_price')).toHaveLength(0);
+    expect(out.filter(c => c.insight_type === 'stale_project_cost')).toHaveLength(1);
   });
 
   it('单一供应商（大额 + 仅一家启用）→ 提醒；两家不提醒', () => {
@@ -125,4 +124,27 @@ describe('buildRuleCandidates', () => {
     const out = buildRuleCandidates(input).filter(c => c.insight_type === 'price_above_baseline');
     expect(out.some(c => c.detail.includes('单价高出'))).toBe(true);
   });
+});
+
+it('时间未更新仅提示复核，不臆造砍价和合理价格，未维护的供应商不是缺失', () => {
+  const input = baseInput();
+  input.suppliersByPart = {};
+  const candidates = buildRuleCandidates(input);
+  const stale = candidates.filter(c => c.insight_type.startsWith('stale_'));
+  expect(stale.length).toBeGreaterThan(0);
+  expect(stale.every(c => c.detail.includes('复核') && c.prompt.includes('没有') && !c.impact_amount)).toBe(true);
+  expect(stale.some(c => /建议主动推动|议价抓手重新谈价|每项目标砍价/.test(c.detail + c.prompt))).toBe(false);
+  expect(candidates.some(c => c.insight_type === 'single_supplier')).toBe(false);
+});
+
+
+it('整机日期决定提醒，不使用器件编辑时间或快照时间代替', () => {
+  const input = baseInput();
+  const reminders = () => buildRuleCandidates(input).filter(c => c.insight_type === 'stale_project_cost');
+  expect(reminders()).toHaveLength(1);
+  expect(reminders()[0].detail).toContain('统一报价日期 2026-01-10');
+  for (const date of ['', '2026-08-13', '2026-02-30', '2027-01-01', '导入当天']) {
+    input.projects[0].quote_date = date;
+    expect(reminders()).toHaveLength(0);
+  }
 });

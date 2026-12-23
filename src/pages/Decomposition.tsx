@@ -1,9 +1,7 @@
+import { message, Alert } from '../uiFeedback';
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { EmojiIcon } from '../iconMap';
-import {
-  Table, Button, Input, Select, Space, Modal, Form, Tag, message, Checkbox, Pagination,
-  Popconfirm, Spin, Empty, Tooltip, Progress, Radio, List, Typography, Alert, Timeline,
-} from 'antd';
+import { Table, Button, Input, Select, Space, Modal, Form, Tag, Checkbox, Pagination, Popconfirm, Spin, Empty, Tooltip, Progress, Radio, List, Typography, Timeline } from 'antd';
 import { CloseOutlined,
   PlusOutlined, EditOutlined, DeleteOutlined, ThunderboltOutlined,
   CheckOutlined, SearchOutlined, DownloadOutlined, SendOutlined, QuestionCircleOutlined,
@@ -12,7 +10,7 @@ import { CloseOutlined,
   RiseOutlined, FallOutlined, MinusOutlined,
   BarsOutlined, BarChartOutlined, ClockCircleOutlined, HistoryOutlined, InboxOutlined,
   LinkOutlined, BulbOutlined, SignalFilled, CheckSquareFilled, BorderOutlined, WarningOutlined,
-  PauseCircleOutlined, PlayCircleOutlined, ReloadOutlined,
+  PauseCircleOutlined, PlayCircleOutlined, ReloadOutlined, StarFilled, StarOutlined,
 } from '@ant-design/icons';
 import {
   ReactFlow, MiniMap, Controls, Background, Panel, useNodesState, useEdgesState,
@@ -20,13 +18,14 @@ import {
 } from '@xyflow/react';
 import type { Edge, Node } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
+import MaterialPriceBoard from '../components/MaterialPriceBoard';
 import {
   getAllDecompositionNodes, getDecompositionNode, saveDecompositionNode,
   deleteDecompositionNode, searchDecompositionNodes, getDecompositionHistory, getDecompositionTree,
   getTrendItemsWithDetails, getLatestTrendSnapshot, getTrendItemByCategory,
   saveTrendItem, saveTrendSnapshot, getTrendSnapshots,
-  getTrendConversations,
-  saveTrendSource, clearTrendSources,
+  getTrendConversations, saveTrendConversation,
+  saveTrendSource,
   getTrendSources,
   saveRollupContribution, getRollupContributions, saveRollupFeedback, getAllRollupFeedback,
   getTrendInsightDimensions, saveTrendInsightDimensions, saveTrendKeyEvent,
@@ -35,14 +34,15 @@ import {
   type MaterialInsightSubject,
 } from '../db';
 import { hasLLMConfig } from '../apiConfig';
-import { agentSearchLoop, askLLM, createStructuredInsight, BUILTIN_SKILLS, extractLLMJson, getActiveSkills, getSkill } from '../trendService';
+import { cloudMaterialInsight as agentSearchLoop, askCloudLLM as askLLM, createStructuredInsight, BUILTIN_SKILLS, extractLLMJson, getActiveSkills, getSkill } from '../trendService';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { buildDecompositionContributionData, filterInsightTreeNodes, filterMaterialInsightSubjects, getMaterialInsightModeMeta, getMaterialInsightPreviewNodes, getSelectableInsightNodeIds, normalizeMaterialInsightLink, parseMaterialInsightResult, resolveMaterialInsightMode, safeHttpUrl, suggestMaterialInsightMode, type ExplicitMaterialInsightMode, type InsightTreeFilter } from '../materialInsight';
-import MaterialInsightResultView from '../components/MaterialInsightResultView';
-import { buildInsightLocalContext } from '../ai/insightLocalContext';
+import MaterialInsightResultView, { InsightEvidenceNote } from '../components/MaterialInsightResultView';
 import { findDimension } from '../ai/skillDimensions';
+import { syncMaterialInsightFollowup } from '../materialInsightFollowup';
+import { localNow } from '../db';
 
 // 统一时间格式化：兼容本地时间（YYYY-MM-DD HH:MM:SS）与旧 ISO UTC（带 T）两种格式
 function formatTime(t: string): string {
@@ -51,19 +51,23 @@ function formatTime(t: string): string {
   return s.length >= 16 ? s.slice(0, 16).replace('T', ' ') : s;
 }
 
+const hasInsightModel = hasLLMConfig;
+
 function estimateProjectImpacts(rows: any[], insight: any, asOf: string) {
+  if (typeof insight?.magnitude_min !== 'number' || typeof insight?.magnitude_max !== 'number') return [];
   const min = Number(insight?.magnitude_min);
   const max = Number(insight?.magnitude_max);
   if (!rows.length || !Number.isFinite(min) || !Number.isFinite(max)) return [];
-  const byProject = new Map<string, { projectId: number | null; projectName: string; baseline: number }>();
+  const byProject = new Map<string, { projectId: number | null; projectName: string; baseline: number; complete: boolean }>();
   rows.forEach(row => {
     const key = String(row.project_id || row.project_code || row.project_name || '');
-    const current = byProject.get(key) || { projectId: Number(row.project_id) || null, projectName: String(row.project_code || row.project_name || '未命名项目'), baseline: 0 };
-    current.baseline += Number(row.line_cost) || 0;
+    const current = byProject.get(key) || { projectId: Number(row.project_id) || null, projectName: String(row.project_code || row.project_name || '未命名项目'), baseline: 0, complete: true };
+    if (row.line_cost === null || row.line_cost === undefined || !Number.isFinite(Number(row.line_cost))) current.complete = false;
+    else current.baseline += Number(row.line_cost);
     byProject.set(key, current);
   });
   const rate = (min + max) / 2 / 100;
-  return [...byProject.values()].map(project => ({ project_id: project.projectId, project_name: project.projectName, value: project.baseline * rate, baseline: project.baseline, target: null, unit: '元/BOM（按幅度中位数）', as_of: asOf }));
+  return [...byProject.values()].filter(project => project.complete).map(project => ({ project_id: project.projectId, project_name: project.projectName, value: project.baseline * rate, baseline: project.baseline, target: null, unit: '元/BOM（按幅度中位数）', as_of: asOf }));
 }
 
 const ROLLUP_SKILL = `# 层级趋势汇总（Rollup）Skill
@@ -196,6 +200,18 @@ const nodeTypes = { decompNode: DecompNode };
 export default function Decomposition(_props: any) {
   // ====== 视图状态 ======
   const [view, setView] = useState<'list' | 'tree'>('list');
+  const [priceBoardOpen, setPriceBoardOpen] = useState(false);
+  const [priceSeriesId, setPriceSeriesId] = useState<number>();
+  useEffect(() => {
+    const open = () => {
+      const pending = sessionStorage.getItem('costhub-material-price-pending');
+      if (!pending) return;
+      sessionStorage.removeItem('costhub-material-price-pending');
+      try { const value = JSON.parse(pending); setPriceSeriesId(Number.isSafeInteger(value.seriesId) && value.seriesId > 0 ? value.seriesId : undefined); setPriceBoardOpen(true); } catch { }
+    };
+    open(); window.addEventListener('costhub-open-material-prices', open);
+    return () => window.removeEventListener('costhub-open-material-prices', open);
+  }, []);
   const [rootNodeId, setRootNodeId] = useState<number | null>(null);
   const [rootNodeName, setRootNodeName] = useState('');
 
@@ -204,6 +220,8 @@ export default function Decomposition(_props: any) {
   const [loading, setLoading] = useState(false);
   const [selectedNode, setSelectedNode] = useState<any>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const selectedNodeRef = useRef<any>(null);
+  useEffect(() => { selectedNodeRef.current = selectedNode; }, [selectedNode]);
   // 树交互升级：血缘链高亮 / 聚焦 / 面包屑
   const [focusNodeId, setFocusNodeId] = useState<number | null>(null);
   const [chainPath, setChainPath] = useState<{ id: number; name: string }[]>([]);
@@ -245,6 +263,8 @@ export default function Decomposition(_props: any) {
   const [taskModeFilter, setTaskModeFilter] = useState<'all' | 'direct' | 'decomposition'>('all');
   const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | 'ready' | 'pending' | 'running' | 'completed' | 'partial' | 'failed'>('all');
   const [taskPage, setTaskPage] = useState(1);
+  const [taskFavoriteOnly, setTaskFavoriteOnly] = useState(false);
+  const [favoriteBusy, setFavoriteBusy] = useState('');
   const [expandedSubjectKeys, setExpandedSubjectKeys] = useState<Set<string>>(new Set());
   const [selectedSubjectKeys, setSelectedSubjectKeys] = useState<Set<string>>(new Set());
   const [deletingSubjects, setDeletingSubjects] = useState(false);
@@ -423,6 +443,8 @@ export default function Decomposition(_props: any) {
   const [quickAddName, setQuickAddName] = useState('');
   // 快捷洞察详情弹窗
   const [quickDetailItem, setQuickDetailItem] = useState<any>(null);
+  const quickDetailItemRef = useRef<any>(null);
+  useEffect(() => { quickDetailItemRef.current = quickDetailItem; }, [quickDetailItem]);
   const [quickDetailSnaps, setQuickDetailSnaps] = useState<any[]>([]);
   const [quickDetailDims, setQuickDetailDims] = useState<any[]>([]);
   const [quickDetailLoading, setQuickDetailLoading] = useState(false);
@@ -437,19 +459,20 @@ export default function Decomposition(_props: any) {
   const quickAsk = async () => {
     const q = quickAskInput.trim();
     if (!q || !quickDetailItem) return;
+    const target = quickDetailItem;
     setQuickAskInput('');
     setQuickAskLoading(true);
     try {
-      const { hasLLMConfig } = await import('../apiConfig');
-      const hasLLM = await hasLLMConfig();
+      const hasLLM = await hasInsightModel();
       if (!hasLLM) { message.warning('LLM 未配置'); setQuickAskLoading(false); return; }
 
       // 最新快照作为洞察上下文
-      const ctxSnap = quickDetailSnaps[0];
+      const ctxSnap = (await getTrendSnapshots(target.id))[0];
+      const askHistory = await getTrendConversations(target.id);
 
       message.loading({ content: '正在搜索并分析...', key: 'quickAsk', duration: 0 });
-      const searchResult = await agentSearchLoop(q, '追问', quickDetailItem.query_category,
-        (progress: string) => message.loading({ content: progress, key: 'quickAsk', duration: 0 }));
+      const searchResult = await agentSearchLoop(quickDetailItem.query_category, '追问', undefined,
+        (progress: string) => message.loading({ content: progress, key: 'quickAsk', duration: 0 }), undefined, undefined, q);
 
       const contextPrompt = `# 追问上下文
 
@@ -461,7 +484,7 @@ ${ctxSnap ? `- 趋势方向：${ctxSnap.direction}
 - 摘要：${ctxSnap.summary}` : '尚未洞察'}
 
 历史对话：
-${quickAskHistory.map(c => `Q: ${c.q}\nA: ${c.a}`).join('\n\n')}
+${askHistory.map(c => `Q: ${c.question}\nA: ${c.answer}`).join('\n\n')}
 
 最新搜索结果：
 ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.snippet}\n来源: ${s.url}`).join('\n\n')}
@@ -469,12 +492,25 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
 请基于以上上下文和最新搜索结果回答用户的追问。`;
 
       const answer = await askLLM(contextPrompt, q);
-      setQuickAskHistory(prev => [...prev, { q, a: answer }]);
+      await saveTrendConversation({ trend_item_id: target.id, question: q, answer });
+      if (quickDetailItemRef.current?.id === target.id) setQuickAskHistory(prev => [...prev, { q, a: answer }]);
       message.destroy('quickAsk');
+      try {
+        message.loading({ content: '正在按原洞察格式同步结论...', key: 'quickAsk', duration: 0 });
+        await syncMaterialInsightFollowup(target.id, target.query_category, q, answer, searchResult);
+        if (quickDetailItemRef.current?.id === target.id) await openQuickDetail(target);
+        await loadTree();
+        await loadQuickItems();
+        message.success('追问已按原格式同步到物料洞察结果');
+      } catch (e: any) {
+        message.error('回答已保存，结论同步失败：' + (e?.message || '未知错误'));
+      }
     } catch (e: any) {
       message.destroy('quickAsk');
+      if (quickDetailItemRef.current?.id === target.id) setQuickAskInput(q);
       message.error('追问失败: ' + (e?.message || '未知错误'));
     } finally {
+      message.destroy('quickAsk');
       setQuickAskLoading(false);
     }
   };
@@ -482,13 +518,13 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
   // 打开快捷洞察详情：加载该物料全部快照（含历史）+ 各 Skill 维度
   const openQuickDetail = async (item: any) => {
     setQuickDetailItem(item);
+    quickDetailItemRef.current = item;
     setQuickDetailLoading(true);
+    setQuickAskHistory([]);
+    setQuickAskInput('');
     try {
       const { getTrendSnapshots, getTrendInsightDimensions } = await import('../db');
       const snaps = await getTrendSnapshots(item.id);
-      setQuickDetailSnaps(snaps);
-      // 默认选中最新批次（第一条的 query_time）
-      if (snaps.length > 0) setQuickDetailBatch(snaps[0].query_time || '');
       // 加载每个快照的维度（含 _skill_used）
       const allDims: any[] = [];
       for (const snap of snaps) {
@@ -496,11 +532,17 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
         dims.forEach((d: any) => { d._skill_used = snap.skill_used; d._snapshot_id = snap.id; d._query_time = snap.query_time; });
         allDims.push(...dims);
       }
-      setQuickDetailDims(allDims);
+      const history = await getTrendConversations(item.id);
+      if (quickDetailItemRef.current?.id === item.id) {
+        setQuickDetailSnaps(snaps);
+        setQuickDetailBatch(snaps[0]?.query_time || '');
+        setQuickDetailDims(allDims);
+        setQuickAskHistory(history.map(c => ({ q: c.question, a: c.answer })));
+      }
     } catch (e: any) {
       message.error('加载详情失败: ' + (e?.message || '未知错误'));
     } finally {
-      setQuickDetailLoading(false);
+      if (quickDetailItemRef.current?.id === item.id) setQuickDetailLoading(false);
     }
   };
 
@@ -551,6 +593,7 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
 
   const applyMaterialInsightLink = useCallback((value: unknown) => {
     const link = normalizeMaterialInsightLink(value);
+    if (link.rootId || link.material) setPriceBoardOpen(false);
     if (link.rootId) {
       pendingInsightRootRef.current = link.rootId;
       return;
@@ -732,7 +775,7 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
 
       // 收集所有历史洞察时间（去重）
       const directSnaps = snaps.filter((s: any) => s.source_type !== 'aggregated');
-      const uniqueTimes = [...new Set(directSnaps.map((s: any) => s.query_time))].filter(Boolean).sort().reverse();
+      const uniqueTimes = [...new Set(directSnaps.map((s: any) => s.query_time))].filter(Boolean);
       setAvailableHistoryTimes(uniqueTimes as string[]);
 
       // 只加载最新一批洞察的维度数据
@@ -842,9 +885,9 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
   const handleNodeInsight = async (node: any, skillIds?: string[]) => {
     setInsightLoading(true);
     try {
-            const hasLLM = await hasLLMConfig();
+            const hasLLM = await hasInsightModel();
       if (!hasLLM) {
-        message.warning('未配置 LLM API Key，请先在「设置」中完成供应商配置');
+        message.warning('请先配置并启用云端 LLM 服务');
         setInsightLoading(false);
         return { ok: false };
       }
@@ -878,44 +921,50 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
 
       // 先搜索一次，然后用多个Skill分析
             message.loading({ content: `正在为「${workingNode.component_name}」搜索信息...`, key: 'insight', duration: 0 });
-      const result = await agentSearchLoop(workingNode.component_name, '直接查询', undefined,
+      const researchSkill = skills.find(skill => skill.id === 'price-trend') || skills[0];
+      const result = await agentSearchLoop(workingNode.component_name, '直接查询', researchSkill.id,
         (progress: string) => message.loading({ content: progress, key: 'insight', duration: 0 }));
 
       const usableSources = result.allSources.filter((source: any) => Boolean(safeHttpUrl(source.url)));
       const projectRows = await getTrendProjectContext(Number(workingNode.trend_item_id)).catch(() => []);
-      // ⚠️ 2026-09-21：把本机内部事实交给**本地**研判模型（只在本机，进不了云端载荷）。
-      // 之前研判提示词里没有任何内部数据，于是"看自己/看竞争"这类维度只能写"本次未提供自身 BOM/用量/库存，
-      // 无法评估敞口"——用户看到的"没有有效信息"有一半来自这里。内部数据只喂本地分支（createStructuredInsight 的 localContext）。
-      const localContext = buildInsightLocalContext(projectRows);
-      // 对每个激活的Skill生成洞察（并行执行：各Skill独立LLM调用，可同时进行）
-      const structuredResults = await Promise.all(skills.map(async (skill, i) => {
+      // 公开证据由云端研判，项目影响在本机按规则计算。
+      const structuredResults = [];
+      for (const [i, skill] of skills.entries()) {
                 message.loading({ content: `正在按「${skill.name}」生成采购结论 (${i + 1}/${skills.length})...`, key: 'insight', duration: 0 });
         const structured = await createStructuredInsight(workingNode.component_name, skill, usableSources, result.summary, {
-          localContext,
+          cloudOnly: true,
           sourceQuality: result.sourceQuality,
+          directEvidence: result.directEvidence,
+          researchSkillId: result.researchSkillId,
+          infoSufficiency: result.infoSufficiency,
         });
         structured.project_impacts = estimateProjectImpacts(projectRows, structured, new Date().toISOString());
-        return { skill, structured };
-      }));
+        structuredResults.push({ skill, structured });
+      }
 
-      await clearTrendSources(workingNode.trend_item_id);
+      // Keep evidence IDs reachable from historical and follow-up snapshots.
       const sourceIds = await Promise.all(usableSources.map((source: any) =>
         saveTrendSource({ trend_item_id: workingNode.trend_item_id, source_title: source.title, source_url: source.url, excerpt: source.snippet })
       ));
       const asOf = new Date().toISOString();
 
       // 并行落库
+      const batchTime = localNow() + asOf.slice(19,23);
       await Promise.all(structuredResults.map(async ({ skill, structured }) => {
+        const citedUrls = new Set([...(structured.dimensions || []), ...(structured.key_events || [])]
+          .map(item => safeHttpUrl(item.source_url)).filter(Boolean));
+        const citedIds = usableSources.flatMap((source: any, index: number) =>
+          citedUrls.has(safeHttpUrl(source.url)) && sourceIds[index] ? [sourceIds[index]] : []);
         const parsedResult = parseMaterialInsightResult(structured, {
-          mode: 'direct', asOf, rawText: structured.summary, evidenceIds: sourceIds,
+          mode: 'direct', asOf, rawText: structured.summary, evidenceIds: citedIds,
         });
         const snapshotId = await saveTrendSnapshot({
-          trend_item_id: workingNode.trend_item_id, source_type: 'direct_query', skill_used: skill.id,
+          trend_item_id: workingNode.trend_item_id, query_time:batchTime, source_type: 'direct_query', skill_used: skill.id,
           direction: structured.trend_direction, confidence_level: structured.confidence_level,
           magnitude_min: structured.magnitude_min, magnitude_max: structured.magnitude_max,
           magnitude_reference: structured.magnitude_reference, summary: structured.summary,
           suggested_action: structured.suggested_action, raw_search_results: JSON.stringify(result.allSources),
-          result: parsedResult,
+          result: { ...parsedResult, search_sources: result.allSources, search_rounds:result.searchRounds },
         });
         
         await saveTrendInsightDimensions(snapshotId!, structured.dimensions || []);
@@ -1136,6 +1185,7 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
 
   const handleNodeAsk = async () => {
     if (!convAsk.trim() || !selectedNode?.trend_item_id) return;
+    const target = selectedNode;
     const q = convAsk.trim(); setConvAsk(''); setConvLoading(true);
 
     // 添加一条"正在思考"的临时消息
@@ -1151,7 +1201,7 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
     setConversations(prev => [...prev, thinkingMsg]);
 
     try {
-      const hasLLM = await hasLLMConfig();
+      const hasLLM = await hasInsightModel();
       if (!hasLLM) {
         message.warning('LLM 未配置');
         setConvLoading(false);
@@ -1175,9 +1225,9 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
       });
 
       const searchResult = await agentSearchLoop(
-        q,
-        '追问',
         selectedNode.component_name,
+        '追问',
+        undefined,
         (progress: string) => {
           setConversations(prev => {
             const newConvs = [...prev];
@@ -1185,7 +1235,10 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
             if (idx !== -1) newConvs[idx] = { ...newConvs[idx], answer: progress };
             return newConvs;
           });
-        }
+        },
+        undefined,
+        undefined,
+        q,
       );
 
       // 2. 携带历史对话上下文和搜索结果调用 LLM
@@ -1198,7 +1251,7 @@ ${searchResult.allSources.map((s: any, i: number) => `${i + 1}. ${s.title}\n${s.
 
       const conversationHistory = await getTrendConversations(selectedNode.trend_item_id);
       // snapshots 按 query_time DESC，第一条即最新洞察
-      const latestSnapshot = snapshots.length > 0 ? snapshots[0] : null;
+      const latestSnapshot = (await getTrendSnapshots(target.trend_item_id))[0] || null;
 
       const contextPrompt = `# 追问上下文
 
@@ -1219,85 +1272,44 @@ ${searchResult.allSources.map((s: any, idx: number) => `${idx + 1}. ${s.title}\n
 
       const answer = await askLLM(contextPrompt, q);
 
-      // 模拟流式输出效果
-      let currentText = '';
-      const chars = answer.split('');
-      const chunkSize = Math.max(1, Math.floor(chars.length / 50)); // 分50次输出
-
-      for (let i = 0; i < chars.length; i += chunkSize) {
-        currentText += chars.slice(i, i + chunkSize).join('');
-        setConversations(prev => {
-          const newConvs = [...prev];
-          const idx = newConvs.findIndex(c => c.id === thinkingMsgId);
-          if (idx !== -1) newConvs[idx] = { ...newConvs[idx], answer: currentText };
-          return newConvs;
-        });
-        await new Promise(resolve => setTimeout(resolve, 20)); // 每20ms输出一次
-      }
+      setConversations(prev => prev.map(conversation => conversation.id === thinkingMsgId
+        ? { ...conversation, answer, isStreaming: false } : conversation));
 
       // 流式完成后，保存到数据库
-      await (await import('../db')).saveTrendConversation({ trend_item_id: selectedNode.trend_item_id, question: q, answer });
-
-      // 追问完成后，异步更新洞察摘要（不阻塞UI）
-      if (selectedNode.trend_item_id) {
-        (async () => {
-          try {
-            const allConversations = await getTrendConversations(selectedNode.trend_item_id);
-            const latestSnap = snapshots.length > 0 ? snapshots[0] : null;
-            if (!latestSnap) return;
-
-            const updatePrompt = `你是物料采购分析专家。请综合以下信息，更新「${selectedNode.component_name}」的洞察结论。
-
-## 原始洞察结论
-趋势方向：${latestSnap.direction}
-置信度：${latestSnap.confidence_level}
-摘要：${latestSnap.summary}
-
-## 追问对话记录（最近5条）
-${allConversations.slice(-5).map((c: any) => `Q: ${c.question}\nA: ${c.answer}`).join('\n\n')}
-
-## 任务
-1. 综合原始洞察和追问信息，更新摘要（80字以内）
-2. 如果追问信息改变了判断，更新趋势方向
-3. 输出JSON：{"trend_direction":"上涨|下降|震荡|信号不明确","confidence_level":"高|中|低","summary":"更新后的摘要"}`;
-
-            const raw = await askLLM(updatePrompt, '请综合更新洞察结论');
-            let parsed: any;
-            try {
-              parsed = JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, ''));
-            } catch {
-              // 解析失败则不更新
-              return;
-            }
-            if (!parsed.trend_direction || !parsed.summary) return;
-
-            const { saveTrendSnapshot } = await import('../db');
-            await saveTrendSnapshot({
-              trend_item_id: selectedNode.trend_item_id,
-              source_type: 'followup_update',
-              direction: parsed.trend_direction,
-              confidence_level: parsed.confidence_level || latestSnap.confidence_level,
-              magnitude_min: latestSnap.magnitude_min,
-              magnitude_max: latestSnap.magnitude_max,
-              magnitude_reference: latestSnap.magnitude_reference,
-              summary: parsed.summary,
-              suggested_action: latestSnap.suggested_action,
-              raw_search_results: latestSnap.raw_search_results,
-            });
-            // 刷新洞察数据
-            if (selectedNode) await selectNode(selectedNode);
-          } catch (e) {
-            console.error('更新洞察摘要失败:', e);
-          }
-        })();
+      await saveTrendConversation({ trend_item_id: target.trend_item_id, question: q, answer });
+      try {
+        message.loading({ content: '正在按原洞察格式同步结论...', key: 'nodeAskSync', duration: 0 });
+        await syncMaterialInsightFollowup(target.trend_item_id, target.component_name, q, answer, searchResult);
+        await loadTree();
+        await loadQuickItems();
+        const refreshedSnapshots = await getTrendSnapshots(target.trend_item_id);
+        const direct = refreshedSnapshots.filter(snapshot => snapshot.source_type !== 'aggregated');
+        const times = [...new Set(direct.map(snapshot => snapshot.query_time))].filter(Boolean);
+        const [refreshedSources, dimensions] = await Promise.all([
+          getTrendSources(target.trend_item_id),
+          Promise.all(direct.filter(snapshot => snapshot.query_time === times[0]).map(async snapshot =>
+            (await getTrendInsightDimensions(snapshot.id)).map(dimension => ({ ...dimension,
+              _skill_used: snapshot.skill_used, _snapshot_id: snapshot.id, _query_time: snapshot.query_time,
+            })))),
+        ]);
+        if (selectedNodeRef.current?.id === target.id) {
+          setSnapshots(refreshedSnapshots);
+          setTrendSources(refreshedSources);
+          setInsightDimensions(dimensions.flat());
+          setAvailableHistoryTimes(times);
+          setSelectedHistoryTime(times[0] || null);
+        }
+        message.success('追问已按原格式同步到物料洞察结果');
+      } catch (e: any) {
+        message.error('回答已保存，结论同步失败：' + (e?.message || '未知错误'));
+      } finally {
+        message.destroy('nodeAskSync');
+        const history = await getTrendConversations(target.trend_item_id);
+        if (selectedNodeRef.current?.id === target.id) setConversations(history);
       }
-
-      // 重新加载对话列表（移除临时消息，加载真实数据）
-      setConversations(await getTrendConversations(selectedNode.trend_item_id));
-      message.success('已获取回答');
     } catch (e: any) {
       message.error(`追问失败：${e.message}`);
-      setConvAsk(q);
+      if (selectedNodeRef.current?.id === target.id) setConvAsk(q);
       setConversations(prev => prev.filter(c => c.id !== thinkingMsgId));
     }
     setConvLoading(false);
@@ -1333,7 +1345,7 @@ ${allConversations.slice(-5).map((c: any) => `Q: ${c.question}\nA: ${c.answer}`)
       const ruleDirection = avgScore > 0.15 ? '上涨' : avgScore < -0.15 ? '下降' : '震荡';
       let autoConfidence = Math.abs(avgScore) > 0.5 ? '高' : Math.abs(avgScore) > 0.2 ? '中' : '低';
       if (uncertainPct > 0.4) autoConfidence = '低';
-      const hasLLM = await hasLLMConfig();
+      const hasLLM = await hasInsightModel();
       if (!hasLLM) { message.warning('未配置 LLM'); setRollupLoading(false); return; }
       const childSummary = childData.map(c => `- ${c.name}（成本占比${c.cost}%，趋势${c.dir}，置信度${c.conf}${c.magRef ? '，' + c.magRef : ''}）`).join('\n');
       const ruleSummary = `规则计算：加权方向得分${avgScore.toFixed(2)}，规则判断趋势${ruleDirection}，不确定子件占比${(uncertainPct * 100).toFixed(0)}%`;
@@ -1408,7 +1420,7 @@ ${allConversations.slice(-5).map((c: any) => `Q: ${c.question}\nA: ${c.answer}`)
     setAiDraftLoading(true);
     setAiAnalysisSteps([]);
     try {
-      const hasLLM = await hasLLMConfig();
+      const hasLLM = await hasInsightModel();
       if (!hasLLM) { message.warning('未配置 LLM'); setAiDraftLoading(false); return; }
 
       // 步骤1：收集上下文
@@ -2170,10 +2182,10 @@ JSON数组：[{"component_name":"名称","cost_ratio_estimate":数字,"node_type
   };
 
   const filteredInsightSubjects = useMemo(() => {
-    return filterMaterialInsightSubjects(insightSubjects, taskKeyword, taskModeFilter, taskStatusFilter);
-  }, [insightSubjects, taskKeyword, taskModeFilter, taskStatusFilter]);
+    return filterMaterialInsightSubjects(taskFavoriteOnly ? insightSubjects.filter(subject=>subject.favorite) : insightSubjects, taskKeyword, taskModeFilter, taskStatusFilter);
+  }, [insightSubjects, taskKeyword, taskModeFilter, taskStatusFilter, taskFavoriteOnly]);
 
-  useEffect(() => { setTaskPage(1); }, [taskKeyword, taskModeFilter, taskStatusFilter]);
+  useEffect(() => { setTaskPage(1); }, [taskKeyword, taskModeFilter, taskStatusFilter, taskFavoriteOnly]);
   const taskPageSize = 8;
   const pagedInsightSubjects = useMemo(() => filteredInsightSubjects.slice((taskPage - 1) * taskPageSize, taskPage * taskPageSize), [filteredInsightSubjects, taskPage]);
 
@@ -2254,8 +2266,15 @@ JSON数组：[{"component_name":"名称","cost_ratio_estimate":数字,"node_type
       await enterTreeView(subject.rootNodeId);
     }
   };
+  const favoriteSubject = async (subject: MaterialInsightSubject) => {
+    setFavoriteBusy(subject.key);
+    try { await updateMaterialInsightSubjectMeta(subject.key,{favorite:!subject.favorite});setInsightSubjects(await getMaterialInsightSubjects()); }
+    catch(reason){message.error(`收藏更新失败：${String(reason)}`);}
+    finally{setFavoriteBusy('');}
+  };
 
   // ====== 渲染：清单页 ======
+  if (priceBoardOpen) return <MaterialPriceBoard initialSeriesId={priceSeriesId} onBack={() => { setPriceBoardOpen(false); setView('list'); }} />;
   if (view === 'list') {
     if (loading) return <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 100 }}><Spin size="large" /></div>;
     return (
@@ -2265,6 +2284,7 @@ JSON数组：[{"component_name":"名称","cost_ratio_estimate":数字,"node_type
             <div className="page-title" style={{ marginBottom: 4 }}><SignalFilled /> 物料洞察工作台</div>
           </div>
           <Space wrap>
+            <Button aria-label="原材走势" icon={<BarChartOutlined />} size="small" onClick={() => setPriceBoardOpen(true)}>原材走势</Button>
             <Button icon={<DownloadOutlined />} size="small" onClick={exportInsightSubjects}>导出</Button>
             <Button icon={<MergeCellsOutlined />} size="small" onClick={openFeedbackHistory}>修正记录</Button>
           </Space>
@@ -2311,6 +2331,7 @@ JSON数组：[{"component_name":"名称","cost_ratio_estimate":数字,"node_type
               <span>共 {insightSubjects.length} 个父级任务，子节点不会单独出现在这里。</span>
             </div>
             <Space wrap>
+              <Checkbox checked={taskFavoriteOnly} onChange={event=>setTaskFavoriteOnly(event.target.checked)}>仅收藏</Checkbox>
               <Input prefix={<SearchOutlined />} value={taskKeyword} onChange={event => setTaskKeyword(event.target.value)} placeholder="搜索物料" size="small" style={{ width: 180 }} aria-label="搜索洞察任务" />
               <Select value={taskModeFilter} onChange={value => setTaskModeFilter(value)} size="small" style={{ width: 112 }} aria-label="洞察模式筛选" options={[{ value: 'all', label: '全部模式' }, { value: 'direct', label: '直接洞察' }, { value: 'decomposition', label: '分解型洞察' }]} />
               <Select value={taskStatusFilter} onChange={value => setTaskStatusFilter(value)} size="small" style={{ width: 112 }} options={[{ value: 'all', label: '全部状态' }, { value: 'ready', label: '待选择' }, { value: 'pending', label: '待处理' }, { value: 'running', label: '执行中' }, { value: 'completed', label: '已完成' }, { value: 'partial', label: '部分完成' }, { value: 'failed', label: '失败' }]} />
@@ -2387,6 +2408,7 @@ JSON数组：[{"component_name":"名称","cost_ratio_estimate":数字,"node_type
                       </div>
                     </div>
                     <Space wrap className="material-workbench-task-actions">
+                      <Button size="small" type="text" aria-label={`${subject.favorite ? '取消收藏' : '收藏'}${subject.title}`} icon={subject.favorite ? <StarFilled /> : <StarOutlined />} loading={favoriteBusy===subject.key} disabled={!!favoriteBusy} onClick={()=>void favoriteSubject(subject)} />
                       <Button size="small" onClick={() => toggleSubjectExpanded(subject.key)} aria-expanded={expanded}>{expanded ? '收起详情' : '查看详情'}</Button>
                       <Button size="small" type={isDecomposition ? 'primary' : 'default'} onClick={() => openInsightSubject(subject)}>{isDecomposition ? '进入分解树' : '查看结果'}</Button>
                       {(isDecomposition && ['pending', 'queued', 'paused', 'partial', 'ready'].includes(subject.status)) && <Button size="small" type="primary" icon={<PlayCircleOutlined />} onClick={() => continueSubject(subject)}>继续</Button>}
@@ -2692,6 +2714,7 @@ JSON数组：[{"component_name":"名称","cost_ratio_estimate":数字,"node_type
                   nodes={selectedNode.node_type === 'terminal' ? [] : currentTreeNodes}
                   subjectKind={selectedNode.node_type === 'terminal' ? 'direct' : 'decomposition'}
                   sources={trendSources}
+                  skillName={BUILTIN_SKILLS.find(skill => skill.id === structuredSnapshot?.skill_used)?.name}
                   onSelectNode={nodeId => { const target = nodes.find(node => Number(node.id) === Number(nodeId)); if (target) void selectNode(target); }}
                 />
 
@@ -3039,7 +3062,7 @@ JSON数组：[{"component_name":"名称","cost_ratio_estimate":数字,"node_type
         <Modal
           title={<Space size={6}><RadarChartOutlined style={{ color: '#F59E0B' }} />「{quickDetailItem?.query_category || ''}」洞察详情</Space>}
           open={!!quickDetailItem}
-          onCancel={() => setQuickDetailItem(null)}
+          onCancel={() => { quickDetailItemRef.current = null; setQuickDetailItem(null); }}
           footer={null}
           width={820}
           destroyOnClose
@@ -3068,16 +3091,8 @@ JSON数组：[{"component_name":"名称","cost_ratio_estimate":数字,"node_type
                 const curKey = (quickDetailBatch && byBatch[quickDetailBatch]) ? quickDetailBatch : batchKeys[0];
                 const isLatest = curKey === batchKeys[0];
 
-                // 融合总结（选中批次多 Skill 时）
-                const dirs = curBatch.map(s => s.direction);
-                const upCount = dirs.filter(d => d === '上涨').length;
-                const downCount = dirs.filter(d => d === '下降').length;
-                const unClear = dirs.filter(d => !d || d === '信号不明确').length;
-                let fusedDir = '信号不明确';
-                let fusedConf = '低';
-                if (upCount > downCount && upCount > unClear) { fusedDir = '上涨'; fusedConf = upCount >= 2 ? '中' : '低'; }
-                else if (downCount > upCount && downCount > unClear) { fusedDir = '下降'; fusedConf = downCount >= 2 ? '中' : '低'; }
-                else if (unClear === 0 && upCount === downCount) { fusedDir = '震荡'; fusedConf = '中'; }
+                // 多种方法共用检索来源，不能当作多份独立证据投票。
+                const priceResult = curBatch.find(s=>s.skill_used==='price-trend');
 
                 return (
                   <div>
@@ -3164,22 +3179,15 @@ JSON数组：[{"component_name":"名称","cost_ratio_estimate":数字,"node_type
                     {curBatch.length > 1 && (
                       <div style={{ marginBottom: 14, padding: 14, background: 'linear-gradient(135deg, #F0F6FF, #EEF2F8)', borderRadius: 10, border: '1px solid #D5E0FF' }}>
                         <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <MergeCellsOutlined style={{ color: '#4F46E5' }} /> {isLatest ? '多框架融合总结' : '该批次融合总结'}
-                          <Tag color={TREND_COLORS[fusedDir]} style={{ fontSize: 11, margin: 0 }}>{TREND_ICONS[fusedDir] || ''} {fusedDir}</Tag>
-                          <Tag style={{ fontSize: 10, margin: 0 }}>{fusedConf}置信</Tag>
+                          <MergeCellsOutlined style={{ color: '#4F46E5' }} /> {isLatest ? '本次洞察' : '历史洞察'} · {curBatch.length} 项分析
+                          {priceResult && <Tag color={TREND_COLORS[priceResult.direction]}>价格趋势 · {priceResult.direction} · {priceResult.confidence_level}置信</Tag>}
                           <span style={{ fontSize: 11, color: '#6B7280', fontWeight: 400 }}>{formatTime(curKey)}</span>
-                        </div>
-                        <div style={{ fontSize: 12.5, lineHeight: 1.9, color: '#3A4760', whiteSpace: 'pre-wrap' }}>
-                          {curBatch.map(s => `【${s.skill_used || '分析'}】${s.summary || ''}`).join('\n')}
-                        </div>
-                        <div style={{ marginTop: 6, fontSize: 11, color: '#6B7280' }}>
-                          ℹ️ 融合规则：以多数 Skill 方向为准；各 Skill 结果可分别查看下方详情
                         </div>
                       </div>
                     )}
 
                     {/* 选中批次：按 Skill 分组差异化呈现 */}
-                    <div style={{ display: 'grid', gridTemplateColumns: curBatch.length > 1 ? '1fr 1fr' : '1fr', gap: 10 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,350px),1fr))', gap: 10 }}>
                       {curBatch.map(s => {
                         const skill = BUILTIN_SKILLS.find((x: any) => x.id === s.skill_used);
                         const dims = quickDetailDims.filter(d => d._snapshot_id === s.id);
@@ -3189,16 +3197,18 @@ JSON数组：[{"component_name":"名称","cost_ratio_estimate":数字,"node_type
                               <span style={{ fontSize: 15 }}>{skill?.icon || '📊'}</span>
                               <span style={{ fontWeight: 700, fontSize: 13 }}>{skill?.name || s.skill_used || '分析'}</span>
                               <span style={{ marginLeft: 'auto' }}>
+                                {s.source_type === 'followup_update' && <Tag color="blue" style={{ fontSize: 9.5 }}>追问更新</Tag>}
                                 <Tag color={TREND_COLORS[s.direction]} style={{ fontSize: 10.5, margin: 0 }}>{TREND_ICONS[s.direction] || ''} {s.direction}</Tag>
                                 <Tag style={{ fontSize: 9.5, margin: '0 0 0 4px' }}>{s.confidence_level}置信</Tag>
                               </span>
                             </div>
                             <div style={{ fontSize: 12, lineHeight: 1.8, color: '#3A4760', marginBottom: 8 }}>
+                              <InsightEvidenceNote snapshot={s} />
                               <ReactMarkdown remarkPlugins={[remarkGfm]}>{s.summary || ''}</ReactMarkdown>
                             </div>
                             {s.suggested_action && (
                               <div style={{ fontSize: 11.5, color: '#4F46E5', marginBottom: 8 }}>
-                                💡 建议：{s.suggested_action}
+                                <EmojiIcon e="💡" /> 建议：{s.suggested_action}
                               </div>
                             )}
                             {/* 按 Skill 差异化呈现维度 */}
@@ -3212,7 +3222,7 @@ JSON数组：[{"component_name":"名称","cost_ratio_estimate":数字,"node_type
                     <div style={{ marginTop: 16, padding: 12, background: '#FAFBFD', border: '1px solid #EEF2F8', borderRadius: 10 }}>
                       <div style={{ fontSize: 12.5, fontWeight: 700, color: '#334155', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
                         <QuestionCircleOutlined style={{ color: '#4F46E5' }} /> 基于洞察结论追问
-                        <span style={{ fontWeight: 400, fontSize: 11, color: '#94A3B8' }}>自动联网搜索最新信息后回答</span>
+                        <span style={{ fontWeight: 400, fontSize: 11, color: '#94A3B8' }}>回答后按原格式同步洞察结论</span>
                       </div>
                       {quickAskHistory.length > 0 && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10, maxHeight: 220, overflowY: 'auto' }}>

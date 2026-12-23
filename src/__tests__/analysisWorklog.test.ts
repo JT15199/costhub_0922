@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildSummaryPrompts, normalizeWorkLogRow, parseWorkLogEvidence } from '../db/worklog';
 import { classifyArtifact } from '../db/artifacts';
-import { detectVoiceSheet, isLikelyVoiceAttachment, normalizeVoiceItems, resolveVoiceItems } from '../voiceImport';
+import { detectVoiceSheet, isLikelyVoiceAttachment, normalizeVoiceItems, resolveVoiceItems, extractVoiceProduct } from '../voiceImport';
 import { formatAttachmentRows } from '../aiTools';
 
 describe('analysis library classification', () => {
@@ -32,6 +32,12 @@ describe('work log compatibility', () => {
 });
 
 describe('adaptive voice sheet import', () => {
+  it('does not include a request prefix in the product name', () => {
+    expect(extractVoiceProduct('请将 FLOWVOICE 的原声导入数据库并分析', '其它原声.csv')).toBe('FLOWVOICE');
+    expect(extractVoiceProduct('帮我导入 M270的评论', '其它评论.csv')).toBe('M270');
+    expect(extractVoiceProduct('分析这个附件', 'M270_原声.csv')).toBe('M270');
+    expect(extractVoiceProduct('请分析附件', '原声.csv')).toBe('AI导入');
+  });
   it('finds the fourth-row header and imports 179 comments only', () => {
     const rows: any[][] = [['京东评论抓取 — MateView GT'], ['抓取说明'], [], ['序号', '评价内容', '评分'], ...Array.from({ length: 179 }, (_, i) => [i + 1, `这是一条真实评论 ${i + 1}`, 5])];
     const result = detectVoiceSheet([{ name: '全部评论', rows }]);

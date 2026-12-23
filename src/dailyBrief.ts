@@ -3,7 +3,6 @@
 // 节流：settings ai_daily_brief 存 {date, hash, text, model}；同日同指纹直接复用，数据变化自动重生成
 // 留痕：logLocalAICall('daily_brief')；数据安全：只走本地模型通道，外部 LLM 无任何数据通道
 import { getProjects, getParts, getInsights, getWorkLogs, getSetting, setSetting } from './db';
-import { getAdvisorInsights } from './db/advisor';
 import { logLocalAICall } from './ollama';
 
 export interface BriefFacts {
@@ -13,7 +12,7 @@ export interface BriefFacts {
   doneProjects: number;    // 已完成
   totalParts: number;      // 器件总数
   bigParts: number;        // 大额物料（成本 ≥¥10）
-  advisorOpen: number;     // AI 自主建议待处理
+  advisorOpen: number;     // 兼容旧速览事实；自主巡查已取消，固定为 0
   insightsUnread: number;  // 报价情报未读
   todosOpen: number;       // 工作待办未完成
 }
@@ -35,11 +34,10 @@ export function localDate(d = new Date()): string {
 
 /** 收集当天事实（全部本地规则计算，任一查询失败不阻断整体） */
 export async function collectBriefFacts(): Promise<BriefFacts> {
-  let projs: any[] = [], parts: any[] = [], insights: any[] = [], advisor: any[] = [], logs: any[] = [];
+  let projs: any[] = [], parts: any[] = [], insights: any[] = [], logs: any[] = [];
   try { projs = await getProjects('', '', ''); } catch { /* 忽略 */ }
   try { parts = await getParts(); } catch { /* 忽略 */ }
   try { insights = await getInsights(); } catch { /* 忽略 */ }
-  try { advisor = await getAdvisorInsights('open'); } catch { /* 忽略 */ }
   try { logs = await getWorkLogs(); } catch { /* 忽略 */ }
   const alive = projs.filter((p: any) => !p.is_deleted);
   const active = alive.filter((p: any) => (p.project_type || '') === '在研');
@@ -51,7 +49,7 @@ export async function collectBriefFacts(): Promise<BriefFacts> {
     doneProjects: done.length,
     totalParts: parts.length,
     bigParts: parts.filter((p: any) => (p.cost || 0) >= 10).length,
-    advisorOpen: advisor.length,
+    advisorOpen: 0,
     insightsUnread: insights.filter((i: any) => i.status === 'unread').length,
     todosOpen: logs.filter((l: any) => l.is_todo === 1 && l.done === 0).length,
   };
@@ -62,7 +60,6 @@ export function buildRuleBrief(f: BriefFacts): string {
   const parts: string[] = [];
   parts.push(`今天共管理 ${f.totalProjects} 个项目（在研 ${f.activeProjects}、已完成 ${f.doneProjects}），器件库 ${f.totalParts} 种（大额物料 ≥¥10 共 ${f.bigParts} 种）`);
   const alerts: string[] = [];
-  if (f.advisorOpen > 0) alerts.push(`AI 自主建议 ${f.advisorOpen} 条待处理`);
   if (f.insightsUnread > 0) alerts.push(`报价情报 ${f.insightsUnread} 条未读`);
   if (f.todosOpen > 0) alerts.push(`工作待办 ${f.todosOpen} 条未完成`);
   if (alerts.length > 0) {
@@ -70,7 +67,7 @@ export function buildRuleBrief(f: BriefFacts): string {
     parts.push('建议优先处理这些提醒——确认或处理后，驾驶舱会自动刷新状态');
   } else {
     parts.push('目前没有待处理的提醒，数据状态平稳');
-    parts.push('设定项目目标成本后，驾驶舱会持续自动预警并生成 AI 建议');
+    parts.push('需要分析时，可在 AI 协作窗发起报价、配置或谈价分析');
   }
   return parts.join('。') + '。';
 }
@@ -93,7 +90,7 @@ export interface BriefResult {
 export async function runDailyBrief(opts?: { force?: boolean }): Promise<BriefResult> {
   const model = (await getSetting('local_ai_model', '')).trim();
   const facts = await collectBriefFacts();
-  const hash = hashString(JSON.stringify(facts));
+  const hash = hashString('work-items|' + JSON.stringify(facts));
   if (!opts?.force) {
     try {
       const c = JSON.parse(await getSetting('ai_daily_brief', ''));

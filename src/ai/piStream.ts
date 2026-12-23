@@ -146,7 +146,7 @@ export function createCostHubPiStream(baseUrl: string, modelName: string, hooks?
     startOllamaStream(
       baseUrl,
       modelName,
-      [{ role: 'system', content: localContext.systemPrompt || '' }, ...(backend === 'llama.cpp' ? toLlamaMessages(localContext, Boolean((model as any).preserveThinking)) : toOllamaMessages(localContext))] as any,
+      [{ role: 'system', content: localContext.systemPrompt || '' }, ...(backend !== 'ollama' ? toLlamaMessages(localContext, Boolean((model as any).preserveThinking)) : toOllamaMessages(localContext))] as any,
       token => addText(token),
       thinking => addText(thinking, true),
       () => finish(),

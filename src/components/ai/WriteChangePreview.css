@@ -1,0 +1,22 @@
+.ai-write-preview { min-width:0; color:var(--color-text-primary); font-size:13px; line-height:1.45; }
+.ai-write-preview-targets { padding:0; margin:0 0 6px; list-style:none; font-weight:600; overflow-wrap:anywhere; }
+.ai-write-preview-targets li + li { margin-top:3px; }
+.ai-write-preview-warning { color:var(--color-error); font-weight:600; margin:5px 0; }
+.ai-write-preview-effect { color:var(--color-text-secondary); margin:5px 0; overflow-wrap:anywhere; }
+.ai-write-preview table { width:100%; border-collapse:collapse; table-layout:fixed; text-align:left; }
+.ai-write-preview th,.ai-write-preview td { padding:5px 6px; overflow-wrap:anywhere; vertical-align:top; border-top:1px solid var(--color-border); font-weight:400; }
+.ai-write-preview thead th { color:var(--color-text-secondary); font-size:12px; }
+.ai-write-preview th:first-child { width:31%; }
+.ai-write-preview tbody td:last-child { background:color-mix(in srgb,var(--color-primary) 6%,transparent); }
+.ai-write-preview-key td > div { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.ai-write-preview small { display:block; font-variant-numeric:tabular-nums; color:var(--color-text-secondary); }
+.ai-write-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; margin:6px 0; }
+.ai-write-preview-full { margin:7px 0 0; color:var(--color-text-secondary); }
+.ai-write-preview-full summary { cursor:pointer; padding:3px 0; }
+.ai-write-review-modal .ant-modal-confirm-content { max-height:min(54dvh,450px); overflow:auto; }
+.local-ai-write-confirm { display:flex; flex-direction:column; margin:4px 0 10px; padding:10px 12px; max-height:min(52dvh,460px); background:var(--color-surface); border:1px solid var(--color-border); border-radius:14px; }
+.local-ai-write-confirm > strong { flex:none; font-size:13px; margin-bottom:6px; }
+.local-ai-write-confirm-body { min-height:0; overflow:auto; }
+.local-ai-write-confirm-body > [role="alert"] { margin:0 0 6px; color:var(--color-warning); overflow-wrap:anywhere; }
+.local-ai-write-confirm-actions { flex:none; display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.local-ai-write-confirm-actions .ant-btn { height:auto; min-height:24px; max-width:100%; white-space:normal; overflow-wrap:anywhere; }

@@ -1,5 +1,6 @@
+import { Alert, message } from '../uiFeedback';
 import { useEffect, useState } from 'react';
-import { Alert, Button, Radio, Space, Switch, Tag, Tooltip, message } from 'antd';
+import { Button, Radio, Space, Switch, Tag, Tooltip } from 'antd';
 import { QuestionCircleOutlined } from '@ant-design/icons';
 import { invoke } from '@tauri-apps/api/core';
 import { setSetting } from '../db';
@@ -81,7 +82,7 @@ export default function CloudPolicyControl() {
               }} />
               <span style={{ fontSize: 12, color: '#475569' }}>
                 审查通过的公开主题自动放行
-                <Tooltip title="只对'物料通用名 + 品类 + 固定公开问题'三字段且本地审查零命中的请求生效；命中型号/规格/金额/供应商/项目或 C2 抽象分析仍然出卡，网关的字段/域名/载荷绑定也照旧不可绕过。每次自动放行都会在审批历史里记为'自动放行'并写明依据。">
+                <Tooltip title="只对'物料通用名 + 品类 + 固定公开问题'三字段且本地审查零命中的请求生效；命中型号/规格/金额/供应商/项目仍然出卡。C2 首次需人工批准，30 分钟内相同脱敏正文和端点可免重复确认；网关字段/域名/载荷绑定照旧不可绕过。每次自动放行都会记录依据。">
                   <QuestionCircleOutlined className="settings-info-tip" tabIndex={0} aria-label="查看自动放行说明" />
                 </Tooltip>
                 <div style={{ fontSize: 11, color: '#94A3B8', marginTop: 2 }}>

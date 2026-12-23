@@ -43,13 +43,13 @@ export default function Intelligence() {
         items={[
           {
             key: 'material',
-            label: <span><BranchesOutlined /> 物料行情</span>,
-            children: <Suspense fallback={<div className="hub-page-loading">正在加载物料行情…</div>}><MaterialInsight /></Suspense>,
+            label: <span><BranchesOutlined /> 物料洞察</span>,
+            children: <Suspense fallback={<div className="hub-page-loading">正在加载物料洞察…</div>}><MaterialInsight /></Suspense>,
           },
           {
             key: 'results',
-            label: <span><BarChartOutlined /> 分析成果</span>,
-            children: <Suspense fallback={<div className="hub-page-loading">正在加载分析成果…</div>}><AnalysisResults /></Suspense>,
+            label: <span><BarChartOutlined /> 分析记录</span>,
+            children: <Suspense fallback={<div className="hub-page-loading">正在加载分析记录…</div>}><AnalysisResults /></Suspense>,
           },
         ]}
       />

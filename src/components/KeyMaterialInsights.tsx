@@ -1,3 +1,4 @@
+import { EmojiIcon } from '../iconMap';
 // 关键物料洞察（v2.3.19，2026-08-16）：驾驶舱展示自动洞察引擎的状态与结果
 // 数据=纯本地规则计划（identifyKeyMaterials/aggregateMaterials/buildInsightPlan），洞察结果来自 trend_snapshots
 import { useEffect, useCallback, useState } from 'react';
@@ -62,7 +63,7 @@ export default function KeyMaterialInsights({ onNavigate, compact }: { onNavigat
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' }}>
         <BulbOutlined style={{ color: '#D97706' }} />
         <b style={{ fontSize: 13 }}>关键物料洞察</b>
-        <Tag style={{ margin: 0, fontSize: 10.5, lineHeight: '18px' }} color="orange">按子类 · 30 天周期</Tag>
+        <Tag style={{ margin: 0, fontSize: 10.5, lineHeight: '18px' }} color="orange">按子类 · 手动研究</Tag>
         <span style={{ flex: 1 }} />
         <a style={{ fontSize: 12 }} onClick={() => { openMaterialInsightDraft({ material: plan[0]?.aggregate.name || '', projectCode: plan[0]?.aggregate.projects?.[0]?.projectCode }); onNavigate?.('decomposition'); }}>全部洞察 <ArrowRightOutlined /></a>
       </div>
@@ -98,8 +99,8 @@ export default function KeyMaterialInsights({ onNavigate, compact }: { onNavigat
                   <span style={{ fontSize: 10.5, color: '#94A3B8' }}>
                     占 {top.projectCode} {Math.round(top.ratio * 100)}%{agg.projects.length > 1 ? ' · 共 ' + agg.projects.length + ' 项目' : ''}
                   </span>
-                  {suggestion && level === 'opportunity' && <Tag color="green" style={{ margin: 0, fontSize: 10.5, lineHeight: '18px' }}>🎯 机会点</Tag>}
-                  {suggestion && level === 'risk' && <Tag color="red" style={{ margin: 0, fontSize: 10.5, lineHeight: '18px' }}>⚠️ 风险点</Tag>}
+                  {suggestion && level === 'opportunity' && <Tag color="green" style={{ margin: 0, fontSize: 10.5, lineHeight: '18px' }}><EmojiIcon e="🎯" /> 机会点</Tag>}
+                  {suggestion && level === 'risk' && <Tag color="red" style={{ margin: 0, fontSize: 10.5, lineHeight: '18px' }}><EmojiIcon e="⚠️" /> 风险点</Tag>}
                 </div>
                 {hasResult ? (
                   <div style={{ marginTop: 3, fontSize: 11.5, color: 'var(--color-text-secondary)', lineHeight: 1.6 }}>
@@ -117,7 +118,7 @@ export default function KeyMaterialInsights({ onNavigate, compact }: { onNavigat
                 ) : isWait ? (
                   <div style={{ marginTop: 3, fontSize: 11.5, color: '#94A3B8' }}>{item.reason}{item.nextAt ? '（' + item.nextAt + '）' : ''}</div>
                 ) : isTodo ? (
-                  <div style={{ marginTop: 3, fontSize: 11.5, color: '#D97706' }}>{item.reason}——下一轮轮询自动执行，也可到物料趋势洞察页手动洞察</div>
+                  <div style={{ marginTop: 3, fontSize: 11.5, color: '#D97706' }}>{item.reason}，点击「全部洞察」进入手动研究</div>
                 ) : null}
               </div>
               <span style={{ flexShrink: 0, fontSize: 10.5, color: '#94A3B8', marginTop: 3 }}>

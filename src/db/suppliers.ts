@@ -118,7 +118,25 @@ export interface SupplierProjectCoverage {
   parts: SupplierProjectRow[];
   odm: { projectId: number; projectCode: string; projectName: string; quotedPrice: number; shareRatio: number; isActive: number }[];
   batches: { projectId: number; projectCode: string; projectName: string; batchCount: number; quotedAmount: number; lastQuotedAt: string }[];
+  currentQuotes: {projectId:number;projectCode:string;projectName:string;config:string;price:number;quotedAt:string;file:string;batchId:number;skuId:number|null}[];
   totals: { projectCount: number; partCount: number; supplierAmount: number; bomAmount: number; sharePct: number };
+}
+
+export async function getCurrentSupplierQuotes(supplierName?:string) {
+  const d=await getDb(),name=supplierName?.trim();
+  const rows=await d.select<any[]>(`SELECT p.id AS project_id,p.code,p.name,p.category,p.base_config,NULL AS sku_id,'' AS sku_code,v.value
+    FROM projects p JOIN settings v ON v.key='project_bid_quote:'||p.id WHERE COALESCE(p.is_deleted,0)=0
+    UNION ALL SELECT p.id,p.code,p.name,p.category,p.base_config,s.id,s.sku_code,v.value FROM project_skus s JOIN projects p ON p.id=s.project_id
+    JOIN settings v ON v.key='sku_current_source:'||s.id WHERE COALESCE(p.is_deleted,0)=0`);
+  const quotes=new Map<string,SupplierProjectCoverage['currentQuotes'][number]&{supplierName:string;projectCategory:string}>();
+  for(const row of rows){
+    let source:any;try{source=JSON.parse(row.value);}catch{continue;}
+    const quote=row.sku_id ? source?.bidQuote : source,supplier=String(quote?.supplier || '').trim();
+    if(!supplier || typeof quote.price!=='number' || !Number.isFinite(quote.price) || quote.price<0 || !Number.isSafeInteger(quote.batchId) || quote.batchId<=0)continue;
+    const config=String(quote.config || row.sku_code || row.base_config || '基础配置'),key=`${row.project_id}:${config}`;
+    if(!quotes.has(key))quotes.set(key,{projectId:row.project_id,projectCode:row.code,projectName:row.name,projectCategory:row.category || '未分类',supplierName:supplier,config,price:quote.price,quotedAt:String(quote.date || ''),file:String(quote.file || ''),batchId:quote.batchId,skuId:row.sku_id});
+  }
+  return [...quotes.values()].filter(row=>name===undefined || row.supplierName===name);
 }
 
 /**
@@ -128,7 +146,7 @@ export interface SupplierProjectCoverage {
  */
 export async function getSupplierProjectCoverage(supplierName: string): Promise<SupplierProjectCoverage> {
   const name = String(supplierName || '').trim();
-  const empty: SupplierProjectCoverage = { supplierName: name, parts: [], odm: [], batches: [], totals: { projectCount: 0, partCount: 0, supplierAmount: 0, bomAmount: 0, sharePct: 0 } };
+  const empty: SupplierProjectCoverage = { supplierName: name, parts: [], odm: [], batches: [], currentQuotes:[], totals: { projectCount: 0, partCount: 0, supplierAmount: 0, bomAmount: 0, sharePct: 0 } };
   if (!name) return empty;
   const d = await getDb();
   const unitCost = 'CASE WHEN pb.part_cost > 0 THEN pb.part_cost ELSE COALESCE(p2.cost,0) END';
@@ -191,7 +209,9 @@ export async function getSupplierProjectCoverage(supplierName: string): Promise<
       batchCount: Number(row.batch_count) || 0, quotedAmount: Number(row.quoted_amount) || 0, lastQuotedAt: String(row.last_quoted_at || ''),
     }));
   } catch { /* 无招标表时忽略 */ }
-  const projectIds = new Set<number>([...parts.map(row => row.projectId), ...odm.map(row => row.projectId), ...batches.map(row => row.projectId)]);
+  // 当前报价直接取项目/SKU 的原记录，不再另抄一份价格或把历轮合计当整机价。
+  const currentQuotes=await getCurrentSupplierQuotes(name);
+  const projectIds = new Set<number>([...parts.map(row => row.projectId), ...odm.map(row => row.projectId), ...batches.map(row => row.projectId),...currentQuotes.map(row=>row.projectId)]);
   const supplierAmount = parts.reduce((sum, row) => sum + row.supplierAmount, 0);
   const bomAmount = parts.reduce((sum, row) => sum + row.projectBomAmount, 0);
   return {
@@ -199,6 +219,7 @@ export async function getSupplierProjectCoverage(supplierName: string): Promise<
     parts,
     odm,
     batches,
+    currentQuotes,
     totals: {
       projectCount: projectIds.size,
       partCount: parts.reduce((sum, row) => sum + row.partCount, 0),
@@ -252,9 +273,10 @@ export async function saveSupplierProfile(data: any) {
   const existing = await d.select<any[]>('SELECT * FROM supplier_profiles WHERE TRIM(supplier_name)=? ORDER BY id LIMIT 1', [data.supplier_name]);
   if (existing.length) {
     const current = existing[0];
+    const locationChanged=['province','city'].some(key=>data[key]!=null && String(data[key])!==String(current[key] ?? ''));
     await d.execute(
       "UPDATE supplier_profiles SET logo=?, category=?, contact=?, phone=?, rating=?, remark=?, address=?, province=?, city=?, longitude=?, latitude=?, updated_at=datetime('now','localtime') WHERE id=?",
-      [data.logo ?? current.logo ?? '', data.category ?? current.category ?? '', data.contact ?? current.contact ?? '', data.phone ?? current.phone ?? '', data.rating ?? current.rating ?? 0, data.remark ?? current.remark ?? '', data.address ?? current.address ?? '', data.province ?? current.province ?? '', data.city ?? current.city ?? '', data.longitude ?? current.longitude ?? 0, data.latitude ?? current.latitude ?? 0, current.id]
+      [data.logo ?? current.logo ?? '', data.category ?? current.category ?? '', data.contact ?? current.contact ?? '', data.phone ?? current.phone ?? '', data.rating ?? current.rating ?? 0, data.remark ?? current.remark ?? '', data.address ?? current.address ?? '', data.province ?? current.province ?? '', data.city ?? current.city ?? '', data.longitude ?? (locationChanged?0:current.longitude ?? 0), data.latitude ?? (locationChanged?0:current.latitude ?? 0), current.id]
     );
     return current.id;
   } else {

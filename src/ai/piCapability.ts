@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { LocalBackend } from '../localBackend';
+import { loadModelOptions, type LocalBackend } from '../localBackend';
+import { normalizeLocalAiBaseUrl } from '../securityPolicy';
 import { startOllamaStream } from '../ollama';
 import type { PiExecutionContext } from './piExecution';
 import { createPiNativeTool } from './piRuntime';
@@ -74,7 +75,16 @@ export function readPiCapability(baseUrl: string, model: string, fingerprint = '
 }
 
 async function modelFingerprint(baseUrl: string, model: string, backend: LocalBackend) {
-  const base = baseUrl.replace(/\/$/, '');
+  const base = normalizeLocalAiBaseUrl(baseUrl);
+  if (backend === 'openai-compatible') {
+    const response = await invoke<{ success: boolean; body: string }>('http_get', { request: { url: `${base}/v1/models`, headers: {}, body: null, backend } });
+    if (!response.success) throw new Error('本地 API 未能提供模型列表');
+    const row = (JSON.parse(response.body).data || []).find((item: any) => item.id === model);
+    if (!row) throw new Error('本地 API 未提供所选模型');
+    const options = await loadModelOptions(backend, base, model);
+    const metadata = await invoke<{ contextWindow: number; vision: boolean }>('local_api_model_metadata', { baseUrl: base, model, contextWindow: options.contextWindow ?? null, vision: options.vision ?? null });
+    return { key: JSON.stringify([row, metadata]), advertisedContext: metadata.contextWindow, vision: metadata.vision };
+  }
   if (backend === 'llama.cpp') {
     const response = await invoke<{ success: boolean; body: string }>('http_get', { request: { url: `${base}/props`, headers: {}, body: null, backend } });
     if (!response.success) throw new Error('服务尚未就绪，或不支持 /props；请检查启动日志');
@@ -130,8 +140,8 @@ export async function probePiCapability(baseUrl: string, model: string, force = 
     if (!(Array.isArray(args?.rows) && args.rows.length === 2 && args.rows[0].quantity === 2 && args.rows[0].price === 1.25 && args.rows[1].quantity === 10 && args.rows[1].price === 3.5)) throw new Error('嵌套工具参数不正确，未执行样例计算');
     result.checks!.toolArguments = true;
     const id = tool.id || 'sample-1';
-    messages.push({ role: 'assistant', content: first.text, tool_calls: [{ ...(backend === 'llama.cpp' ? { id, type: 'function' } : {}), function: { name: fn.name, arguments: backend === 'llama.cpp' ? JSON.stringify(args) : args } }] });
-    messages.push({ role: 'tool', ...(backend === 'llama.cpp' ? { tool_call_id: id } : { tool_name: fn.name }), content: JSON.stringify({ total: args.rows.reduce((sum: number, row: any) => sum + row.quantity * row.price, 0), source: 'synthetic sample' }) });
+    messages.push({ role: 'assistant', content: first.text, tool_calls: [{ ...(backend !== 'ollama' ? { id, type: 'function' } : {}), function: { name: fn.name, arguments: backend !== 'ollama' ? JSON.stringify(args) : args } }] });
+    messages.push({ role: 'tool', ...(backend !== 'ollama' ? { tool_call_id: id } : { tool_name: fn.name }), content: JSON.stringify({ total: args.rows.reduce((sum: number, row: any) => sum + row.quantity * row.price, 0), source: 'synthetic sample' }) });
     messages.push({ role: 'user', content: 'Report the total from the tool result. Do not call tools again.' });
     const second = await call(messages);
     if (second.calls.length || !/37[.,]50?/.test(second.text)) throw new Error('工具回传后的结论未通过样例核对');

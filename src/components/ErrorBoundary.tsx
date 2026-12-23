@@ -1,5 +1,6 @@
 import { Component } from 'react';
 import { Button } from 'antd';
+import { Alert } from '../uiFeedback';
 
 // 全局错误边界（v2.3.19）：任何页面渲染崩溃 → 显示错误信息而不是白屏
 // 用户可复制错误文本反馈，或点重试恢复
@@ -27,15 +28,7 @@ export default class ErrorBoundary extends Component<{ children: any; label?: st
     if (this.state.hasError) {
       return (
         <div style={{ padding: 40, textAlign: 'center' }}>
-          <div style={{ fontSize: 16, fontWeight: 600, color: '#DC2626', marginBottom: 10 }}>页面渲染出错（已拦截，不再是白屏）</div>
-          <div style={{ fontSize: 12.5, color: '#6B7280', marginBottom: 16, wordBreak: 'break-all', maxWidth: 640, margin: '0 auto 16px', lineHeight: 1.7 }}>
-            {this.props.label ? <div style={{ marginBottom: 6 }}><b>{this.props.label}</b></div> : null}
-            <code>{this.state.message}</code>
-          </div>
-          <div style={{ fontSize: 11.5, color: '#94A3B8', marginBottom: 16 }}>
-            请把上方错误信息复制反馈给开发（或按 F12 打开控制台查看完整报错）
-          </div>
-          <Button type="primary" onClick={this.handleReset}>重试</Button>
+          <Alert type="error" title="当前页面显示遇到问题" description={<><p>先重试打开此页面；若仍失败，保留原资料并反馈下方错误信息。重新打开页面不会替你确认或修改业务记录。</p><details><summary>查看原始错误</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{this.state.message}</pre></details></>} action={<Button onClick={this.handleReset}>重试此页</Button>} />
         </div>
       );
     }

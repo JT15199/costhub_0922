@@ -98,34 +98,46 @@ export interface PiExecutionContext {
   shellEnabled: boolean;
 }
 
-export async function createPiExecutionContext(existingWorkspace?: string, shellEnabled = false): Promise<PiExecutionContext> {
-  const workspace = shellEnabled
-    ? await invoke<string>('execution_create_isolated_workspace')
-    : existingWorkspace || await invoke<string>('execution_create_workspace');
-  await invoke('execution_set_enabled', { workspace, enabled: shellEnabled });
-  const dependencies = shellEnabled ? await invoke<Record<string, PiDependency>>('execution_dependencies').catch(() => ({} as Record<string, PiDependency>)) : {} as Record<string, PiDependency>;
+// The shipped interpreters/libraries are fixed for this running EXE. Share the
+// probe across turns; an actual failure remains retryable.
+let dependencyProbe: Promise<Record<string, PiDependency>> | undefined;
+
+// Building tool schemas for an idle runtime needs no workspace or execution grant.
+export async function executionTools(workspace = '', shellEnabled = true): Promise<PiExecutionContext> {
+  const dependencies: Record<string, PiDependency> = shellEnabled ? await (dependencyProbe ||= invoke<Record<string, PiDependency>>('execution_dependencies').catch(() => { dependencyProbe=undefined; return {}; })) : {};
   const env = createExecutionEnv(workspace);
   const bashEnv = dependencies.bash?.available ? createExecutionEnv(workspace, 'bash') : undefined;
   const pythonEnv = dependencies.python?.available ? createExecutionEnv(workspace, 'python') : undefined;
   const nodeEnv = dependencies.node?.available ? createExecutionEnv(workspace, 'node') : undefined;
-  const dirs = await invoke<string[]>('execution_skill_dirs', { workspace });
-  const loaded = await loadSkills(env, dirs);
+  return { workspace, env, bashEnv, pythonEnv, nodeEnv, dependencies, skills: [], diagnostics: [], shellEnabled };
+}
+
+export async function createPiExecutionContext(existingWorkspace?: string, shellEnabled = false): Promise<PiExecutionContext> {
+  const workspace = shellEnabled
+    ? await invoke<string>('execution_create_isolated_workspace', { workspace: existingWorkspace })
+    : existingWorkspace || await invoke<string>('execution_create_workspace');
+  await invoke('execution_set_enabled', { workspace, enabled: shellEnabled });
+  const [tools, dirs] = await Promise.all([executionTools(workspace, shellEnabled), invoke<string[]>('execution_skill_dirs', { workspace })]);
+  const loaded = await loadSkills(tools.env, dirs);
   const diagnostics = loaded.diagnostics.map(item => item.message);
-  if (shellEnabled) for (const name of ['python', 'node', 'git']) if (!dependencies[name]?.available) diagnostics.push(`未检测到 ${name}，相关 Skill 可能无法执行`);
-  return { workspace, env, bashEnv, pythonEnv, nodeEnv, dependencies, skills: loaded.skills, diagnostics, shellEnabled };
+  if (shellEnabled) for (const name of ['python', 'node', 'git']) if (!tools.dependencies[name]?.available) diagnostics.push(`未检测到 ${name}，相关 Skill 可能无法执行`);
+  return { ...tools, skills: loaded.skills, diagnostics };
 }
 
 export async function openPiExecutionPath(workspace: string, path = '.') {
   await invoke('execution_open_path', { workspace, path });
 }
 
-export async function copyPiAttachment(context: PiExecutionContext, name: string, source: string) {
+export async function copyPiAttachment(context: PiExecutionContext, name: string, source: string, directory?: string) {
+  if (directory !== undefined && (typeof directory !== 'string' || !/^[A-Za-z0-9_-]{1,150}$/.test(directory))) throw new Error('附件目录无效，只允许 1—150 位英文字母、数字、下划线或短横线');
   const safeName = name.replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '') || 'attachment.bin';
   const payload = source.replace(/^data:[^;]+;base64,/, '');
   const raw = atob(payload);
   const bytes = Uint8Array.from(raw, char => char.charCodeAt(0));
-  const result = await context.env.writeFile(safeName, bytes);
+  if (directory) { const created = await context.env.createDir(directory); if (!created.ok) throw created.error; }
+  const path = directory ? `${directory}/${safeName}` : safeName;
+  const result = await context.env.writeFile(path, bytes);
   if (!result.ok) throw result.error;
   // Keep the model-facing name relative; the execution bridge resolves it inside the task workspace.
-  return safeName;
+  return path;
 }

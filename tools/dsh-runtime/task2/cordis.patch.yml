@@ -1,0 +1,74 @@
+- id: sdk-app-startup
+  config:
+    profile: costhub-task1
+- id: deepseek-llm-api-extensions
+  disabled: true
+- id: session-log-deepseek
+  disabled: true
+- id: plugin-package-inventory-deepseek
+  disabled: true
+- id: attachment-local
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: token-meter
+  disabled: true
+- id: compaction-basic
+  disabled: true
+- id: image-offload
+  disabled: true
+- id: llm-deepseek
+  disabled: true
+- insert:
+    - id: llm-pi-ai
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+      config:
+        providers:
+          costhub-local:
+            api: openai-completions
+            apiKeyEnv: COSTHUB_DSH_LOCAL_API_KEY
+            baseURL: 'http://127.0.0.1:11434/v1'
+            defaultContextWindow: 32768
+            defaultMaxTokens: 1024
+            models:
+              - id: 'qwen3:4b'
+                name: Qwen3 4B local
+                contextWindow: 32768
+                maxTokens: 1024
+                reasoningEfforts: false
+            retryPolicy:
+              mode: normal
+              maxRetries: 0
+- insert:
+    - id: costhub-tool-inventory-guard
+      name: '__COSTHUB_TOOL_INVENTORY_GUARD_URL__'
+      inject: [tools]
+      config:
+        expectedTools: []
+- id: system-prompt
+  config:
+    includeHarnessIdentity: false
+    includeRuntimeContext: false
+    personaPrefix: You are a local chat assistant. No tools are available. Reply briefly.
+- id: sandbox
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+- id: mcp-resources
+  disabled: true
+- id: sandbox-policy
+  disabled: true
+- id: subprocess
+  disabled: true
+- id: pty
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- id: jobs
+  disabled: true
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true

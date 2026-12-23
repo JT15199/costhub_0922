@@ -17,7 +17,7 @@ const FEATURE_KEYS = new Set([
   'size_band', 'resolution_band', 'refresh_band', 'panel_band', 'tier_band',
   'module_band', 'supply_signal', 'demand_signal', 'availability_signal',
 ]);
-const BLOCKED = /项目|物料编码|型号|规格|供应商|公司|客户|BOM|成本|价格|报价|金额|采购|订单|合同|¥|￥|\$|\d/i;
+const BLOCKED = /项目|物料编码|型号|规格|供应商|公司|客户|订单|合同|¥|￥|\$|\d/i;
 
 function cleanText(value: unknown, max: number): string {
   return String(value ?? '').trim().slice(0, max);

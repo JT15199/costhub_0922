@@ -1,50 +1,64 @@
-import { useEffect, useState } from 'react';
-import { Select, Button, Space, Row, Col, message, Card, Statistic, Tag, Alert } from 'antd';
+import { message, Alert } from '../uiFeedback';
+import { useEffect, useRef, useState } from 'react';
+import { Select, Button, Space, Row, Col, Card, Statistic, Tag } from 'antd';
 import { DownloadOutlined, FileOutlined, SearchOutlined } from '@ant-design/icons';
-import ReactECharts from 'echarts-for-react/esm/core';
+import ReactECharts from '../components/InteractiveChart';
 import echarts from '../echartsSetup';
 import * as XLSX from 'xlsx';
 import { getProjects, getProject, getProjectBOMs } from '../db';
 import { CATEGORY_COLORS, getCategoryColor } from '../constants';
 import DataTable from '../components/DataTable';
 import { chartTooltip, chartAxisStyle, chartGrid, chartPieSeries, chartBarSeries, chartTextMuted, barGradient } from '../chartTheme';
-import { bomExtendedCostStrict, sumBomCostStrict } from '../ai/contracts';
+import { bomExtendedCostStrict, groupBomCostStrict, sumBomCostStrict } from '../ai/contracts';
 
-export default function Reports() {
+export default function Reports({ initialProjectId }: { initialProjectId?: number } = {}) {
   const [projects, setProjects] = useState<any[]>([]);
   const [reportType, setReportType] = useState<'single' | 'compare'>('single');
-  const [pid1, setPid1] = useState<number | null>(null);
+  const [pid1, setPid1] = useState<number | null>(initialProjectId ?? null);
   const [pid2, setPid2] = useState<number | null>(null);
   const [project, setProject] = useState<any>(null);
   const [boms, setBoms] = useState<any[]>([]);
   const [boms2, setBoms2] = useState<any[]>([]);
   const [project2, setProject2] = useState<any>(null);
+  const [categoryFilter, setCategoryFilter] = useState<string>();
+  const [loading, setLoading] = useState(false);
+  const request = useRef(0);
+  useEffect(() => { request.current++; setLoading(false); }, [reportType, pid1, pid2]);
+  useEffect(() => () => { request.current++; }, []);
 
-  useEffect(() => { (async () => { setProjects(await getProjects()); })(); }, []);
+  useEffect(() => { let active = true; getProjects().then(rows => { if (active) setProjects(rows); }).catch(error => { if (active) message.error(`项目读取失败：${String(error?.message || error)}`); }); return () => { active = false; }; }, []);
 
   const generateSingle = async () => {
     if (!pid1) return;
-    const p = await getProject(pid1);
-    const b = await getProjectBOMs(pid1);
-    setProject(p); setBoms(b); setProject2(null); setBoms2([]);
+    const current = ++request.current; setLoading(true);
+    try { const [p, b] = await Promise.all([getProject(pid1), getProjectBOMs(pid1)]);
+      if (current !== request.current) return;
+      setProject(p); setBoms(b); setProject2(null); setBoms2([]); setCategoryFilter(undefined);
+    } catch (error: any) { if (current === request.current) message.error(String(error?.message || error)); }
+    finally { if (current === request.current) setLoading(false); }
   };
 
   const generateCompare = async () => {
     if (!pid1 || !pid2) return;
-    const p1 = await getProject(pid1); const p2 = await getProject(pid2);
-    const b1 = await getProjectBOMs(pid1); const b2 = await getProjectBOMs(pid2);
-    setProject(p1); setProject2(p2); setBoms(b1); setBoms2(b2);
+    const current = ++request.current; setLoading(true);
+    try { const [p1, p2, b1, b2] = await Promise.all([getProject(pid1), getProject(pid2), getProjectBOMs(pid1), getProjectBOMs(pid2)]);
+      if (current !== request.current) return;
+      setProject(p1); setProject2(p2); setBoms(b1); setBoms2(b2); setCategoryFilter(undefined);
+    } catch (error: any) { if (current === request.current) message.error(String(error?.message || error)); }
+    finally { if (current === request.current) setLoading(false); }
   };
 
-  // 与供应商 Excel 计价口径一致：行小计先舍入 2 位再累加
   // 计算口径：中间计算一律用原始值，显示层用 toFixed(2) 舍入
   const costState = sumBomCostStrict(boms);
   const costState2 = sumBomCostStrict(boms2);
   const total = costState.missing.length ? null : costState.total;
   const total2 = costState2.missing.length ? null : costState2.total;
 
-  const byCat: Record<string, number> = {};
-  boms.forEach(b => { const value = bomExtendedCostStrict(b); if (value !== null) byCat[b.main_category] = (byCat[b.main_category] || 0) + value; });
+  const byCat = Object.fromEntries(groupBomCostStrict(boms, 'main_category'));
+  const byCat2 = Object.fromEntries(groupBomCostStrict(boms2, 'main_category'));
+  const categories = [...new Set([...Object.keys(byCat), ...Object.keys(byCat2)])];
+  const visibleBoms = categoryFilter ? boms.filter(row => (row.main_category || '未分类') === categoryFilter) : boms;
+  const selectCategory = (event: any) => { const category = String(event.name || Object.keys(byCat)[event.dataIndex] || ''); if (Object.hasOwn(byCat, category)) setCategoryFilter(category); };
 
   const pieOption = {
     tooltip: chartTooltip('item'),
@@ -59,7 +73,7 @@ export default function Reports() {
     yAxis: { type: 'value', name: '成本 (¥)', ...chartAxisStyle() },
     series: [chartBarSeries({
       data: Object.entries(byCat).map(([k, v]) => ({ value: v, itemStyle: { color: barGradient(CATEGORY_COLORS[k] || '#64748B') } })),
-      label: { show: true, position: 'top', formatter: (p: any) => `¥${p.value.toFixed(0)}`, fontSize: 10, color: chartTextMuted() },
+      label: { show: true, position: 'top', formatter: (p: any) => p.value == null ? '' : `¥${Number(p.value).toFixed(0)}`, fontSize: 10, color: chartTextMuted() },
     })],
     grid: chartGrid({ bottom: 60 }),
   };
@@ -67,11 +81,11 @@ export default function Reports() {
   const compareBarOption = {
     tooltip: chartTooltip('axis'),
     legend: { data: [project?.code || '项目A', project2?.code || '项目B'], bottom: 0, textStyle: { color: chartTextMuted() } },
-    xAxis: { type: 'category', data: [...new Set([...Object.keys(byCat), ...Object.keys(boms2.reduce((m: any, b: any) => ({ ...m, [b.main_category]: 1 }), {}))])], ...chartAxisStyle(11, { rotate: 30 }) },
+    xAxis: { type: 'category', data: categories, ...chartAxisStyle(11, { rotate: 30 }) },
     yAxis: { type: 'value', name: '成本 (¥)', ...chartAxisStyle() },
     series: [
-      { name: project?.code || 'A', type: 'bar', barGap: '10%', data: Object.keys(byCat).map(k => byCat[k] || 0), itemStyle: { color: '#0A84FF', borderRadius: [8, 8, 0, 0] } },
-      { name: project2?.code || 'B', type: 'bar', data: Object.keys(byCat).map(k => (boms2.filter(b => b.main_category === k).reduce((s, b) => s + (bomExtendedCostStrict(b) ?? 0), 0))), itemStyle: { color: '#5E5CE6', borderRadius: [8, 8, 0, 0] } },
+      { name: project?.code || 'A', type: 'bar', barGap: '10%', data: categories.map(k => Object.hasOwn(byCat, k) ? byCat[k] : 0), itemStyle: { color: '#0A84FF', borderRadius: [8, 8, 0, 0] } },
+      { name: project2?.code || 'B', type: 'bar', data: categories.map(k => Object.hasOwn(byCat2, k) ? byCat2[k] : 0), itemStyle: { color: '#5E5CE6', borderRadius: [8, 8, 0, 0] } },
     ],
     grid: chartGrid({ bottom: 40 }),
   };
@@ -102,15 +116,15 @@ export default function Reports() {
       <div className="page-title"><FileOutlined /> 成本报告</div>
       <div className="content-card" style={{ marginBottom: 16 }}>
         <Space wrap>
-          <Select value={reportType} onChange={v => { setReportType(v); setProject(null); setProject2(null); }} style={{ width: 160 }}
+          <Select aria-label="报告类型" value={reportType} onChange={v => { setReportType(v); setProject(null); setProject2(null); }} style={{ width: 160 }}
             options={[{ label: '单项目报告', value: 'single' }, { label: '项目对比报告', value: 'compare' }]} />
-          <Select placeholder="选择项目" value={pid1} onChange={v => setPid1(v)} style={{ width: 280 }}
+          <Select aria-label="报告项目" placeholder="选择项目" value={pid1} onChange={v => setPid1(v)} style={{ width: 280 }}
             options={projects.map(p => ({ label: `[${p.code}] ${p.name}`, value: p.id }))} />
           {reportType === 'compare' && (
-            <Select placeholder="选择对比项目" value={pid2} onChange={v => setPid2(v)} style={{ width: 280 }}
+            <Select aria-label="对比项目" placeholder="选择对比项目" value={pid2} onChange={v => setPid2(v)} style={{ width: 280 }}
               options={projects.filter(p => p.id !== pid1).map(p => ({ label: `[${p.code}] ${p.name}`, value: p.id }))} />
           )}
-          <Button type="primary" icon={<SearchOutlined />} onClick={() => reportType === 'single' ? generateSingle() : generateCompare()}>生成报告</Button>
+          <Button aria-label="生成报告" type="primary" loading={loading} icon={<SearchOutlined />} onClick={() => reportType === 'single' ? generateSingle() : generateCompare()}>生成报告</Button>
         </Space>
       </div>
 
@@ -121,8 +135,8 @@ export default function Reports() {
             <p style={{ color: '#64748B', marginTop: 8 }}>
               档位: {project.tier} | 状态: {project.status} |
               {project.category === '显示器'
-                ? `屏幕: ${[project.screen_size, project.resolution, project.refresh_rate, project.panel_type].filter(Boolean).join(' / ')}`
-                : `规格: ${project.specs || '—'}`}
+                ? `屏幕: ${[project.screen_size, project.resolution, project.refresh_rate, project.panel_type, project.category_specs, project.specs].filter(Boolean).join(' / ')}`
+                : `规格: ${[project.category_specs, project.specs].filter(Boolean).join(' / ') || '—'}`}
             </p>
             <Row gutter={16} style={{ marginTop: 16 }}>
               <Col span={8}><Card size="small"><Statistic title="BOM总成本" value={total ?? '待补证据'} precision={2} prefix={total == null ? undefined : '¥'} valueStyle={{ color: '#CF0A2C' }} /></Card></Col>
@@ -132,13 +146,13 @@ export default function Reports() {
           </div>
 
           <Row gutter={16} style={{ marginBottom: 16 }}>
-            <Col span={12}><div className="content-card"><div className="card-header"><h3>成本结构</h3></div><ReactECharts echarts={echarts} option={pieOption} style={{ height: 320 }} /></div></Col>
-            <Col span={12}><div className="content-card"><div className="card-header"><h3>大类成本</h3></div><ReactECharts echarts={echarts} option={barOption} style={{ height: 320 }} /></div></Col>
+            <Col xs={24} lg={12}><div className="content-card"><div className="card-header"><h3>成本结构</h3></div>{costState.missing.length ? <Alert type="info" showIcon message="存在待补证据，完整成本占比暂不计算" /> : <ReactECharts aria-label="成本结构" echarts={echarts} option={pieOption} style={{ height: 320 }} onEvents={{ click: selectCategory }} />}</div></Col>
+            <Col xs={24} lg={12}><div className="content-card"><div className="card-header"><h3>大类成本</h3></div><ReactECharts aria-label="大类成本" echarts={echarts} option={barOption} style={{ height: 320 }} onEvents={{ click: selectCategory }} /></div></Col>
           </Row>
 
           <div className="content-card">
-            <div className="card-header"><h3>BOM 明细</h3><Button icon={<DownloadOutlined />} onClick={exportSingle}>导出Excel</Button></div>
-            <DataTable tableId="report_boms" dataSource={boms} columns={bomCols} rowKey="id" size="small" pagination={{ pageSize: 20 }} />
+            <div className="card-header"><h3>BOM 明细</h3><Space wrap><Select aria-label="筛选 BOM 大类" allowClear placeholder="全部大类" value={categoryFilter} onChange={setCategoryFilter} options={Object.keys(byCat).map(value => ({ value, label: value }))} style={{ minWidth: 130 }} /><Button icon={<DownloadOutlined />} onClick={exportSingle}>导出完整BOM</Button></Space></div>
+            <DataTable tableId="report_boms" dataSource={visibleBoms} columns={bomCols} rowKey="id" size="small" pagination={{ pageSize: 20 }} scroll={{ x: 760 }} />
           </div>
         </>
       )}
@@ -156,7 +170,7 @@ export default function Reports() {
           </div>
           <div className="content-card">
             <div className="card-header"><h3>成本对比</h3></div>
-            <ReactECharts echarts={echarts} option={compareBarOption} style={{ height: 350 }} />
+            <ReactECharts aria-label="项目成本对比" echarts={echarts} option={compareBarOption} style={{ height: 350 }} />
           </div>
         </>
       )}

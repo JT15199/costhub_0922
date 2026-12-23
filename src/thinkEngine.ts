@@ -172,6 +172,7 @@ export interface ThinkLoopOptions {
   executeTool: (id: string, args: any) => Promise<{ ok: boolean; text: string; result?: AiToolResult<unknown> }>;
   approveCloud?: (call: any) => Promise<boolean | 'pending'>; // true=放行 false=用户拒绝 'pending'=已入队等待确认（不是拒绝，不要误报）
   abortRef?: { aborted: boolean }; // 2026-08-18 停止功能：外部置 true 立即停止（当前轮清理流式监听并结束，下一轮直接退出）
+  signal?: AbortSignal;
   /** 2026-09-21 执行中补充指令：外部把用户输入 push 进这个数组，下一轮开始前会被注入（drain）。 */
   steerQueue?: string[];
   think?: boolean; // 2026-08-18 深度思考开关（默认 true）；false 时思考被关闭，更快
@@ -276,7 +277,7 @@ export async function runThinkLoop(opts: ThinkLoopOptions): Promise<{ finalText:
   // 轮内去重：相同 工具+参数 只执行一次
   const callCache = new Map<string, string>();
   for (let round = 1; round <= maxRounds; round++) {
-    if (opts.abortRef?.aborted) break; // 用户已停止
+    if (opts.abortRef?.aborted || opts.signal?.aborted) break; // 用户已停止
     looped = round;
     opts.onEvent?.onRoundStart?.(round);
     let buffer = ''; // 本轮模型输出全文（思考+正文，含可能的调用标记）
@@ -291,7 +292,7 @@ export async function runThinkLoop(opts: ThinkLoopOptions): Promise<{ finalText:
       // 150ms 检查：①abort 停止 ②180s 整轮完全无 token → 模型无响应报错（用户：只显示"正在分析"没反应=模型没输出却永久挂起）
       // ⚠️ 有 token 持续到达就无限等（用户红线：不截断、有输出就等）；180s 给冷启动加载模型留时间（2026-08-27 用户实测规范化 90s 掐断）
       const iv = setInterval(() => {
-        if (opts.abortRef?.aborted) done();
+        if (opts.abortRef?.aborted || opts.signal?.aborted) done();
         else if (Date.now() - lastTokenAt > 180000) fail(new Error('模型 3 分钟无任何输出（可能模型正在加载或 Ollama 异常），已停止——请检查 Ollama（是否启动/模型是否已下载）后重试'));
       }, 150);
       startOllamaStream(
@@ -301,19 +302,20 @@ export async function runThinkLoop(opts: ThinkLoopOptions): Promise<{ finalText:
         () => done(),
         (e) => fail(new Error(e)),
         // ⚠️ json:false 必须（默认 format:'json' 会强制只输出 JSON，思考/正文被吞 → 无内容）；num_predict 16384 不截断长思考（用户 2026-08-18：所有本地 AI 不要截断）
-        { endpoint: 'native', think: opts.think !== false, json: false, num_predict: 16384 },
+        { endpoint: 'native', think: opts.think !== false, json: false, num_predict: 16384, signal: opts.signal },
       ).then(c => { streamCleanup = c; }).catch(() => { /* 错误走 onError */ });
     });
     const clean = cleanProtocolText(buffer);
     lastClean = clean;
     // 用户停止：把已输出的内容当结论，不再调工具/继续
-    if (opts.abortRef?.aborted) { finalText = clean || '(已停止)'; break; }
+    if (opts.abortRef?.aborted || opts.signal?.aborted) { finalText = clean || '(已停止)'; break; }
     const calls = parseProtocolCalls(buffer);
     if (calls.length === 0) { finalText = clean; break; }
     // ⚠️ 单路高质量：每轮只执行前 2 个调用（其余下轮继续），避免一轮并行多工具浅尝
     const activeCalls = calls.slice(0, MAX_TOOLS_PER_ROUND);
     const toolResults: { role: string; content: string }[] = [];
     for (const call of activeCalls) {
+      if (opts.signal?.aborted) break;
       const argsKey = (call.kind === 'tool' ? call.name : 'cloud') + '|' + JSON.stringify(call.args || {});
       const cached = callCache.get(argsKey);
       if (cached) {
@@ -322,6 +324,7 @@ export async function runThinkLoop(opts: ThinkLoopOptions): Promise<{ finalText:
       }
       if (call.kind === 'cloud') {
         const verdict = opts.approveCloud ? await opts.approveCloud(call.args) : true;
+        if (opts.signal?.aborted) break;
         let ok: boolean;
         let result: string;
         // ⚠️ 2026-08-18 修复：审批返回 'pending'（已入队等待确认）≠ 用户拒绝——不得误报"用户拒绝了"，要明确告知去横幅确认

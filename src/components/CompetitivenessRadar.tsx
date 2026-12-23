@@ -1,12 +1,14 @@
+import { formatMoney } from '../formatMoney';
+import { message } from '../uiFeedback';
 // 竞争力雷达（v2.3.19+）：六维雷达——性能/规格/显示/外观/可靠性（特性评分，可录入）+ 成本竞争力（动态计算）
 // 成本力 = 10 × (对比组内最低整机BOM成本 ÷ 本产品整机BOM成本)，保留 1 位小数，封顶 10
 // 整机成本口径统一用 BOM 成本：我方项目 = project_boms 快照累加（与 recordProjectCostSnapshot 一致），竞品 = competitors.bom_cost
 // 模块-特性关联：手动配置"哪些模块影响哪些特性"，评分时列出关联模块及其成本占比作为打分依据
 import { useEffect, useState } from 'react';
 import { EmojiIcon } from '../iconMap';
-import { Select, Button, Space, Modal, Slider, Tag, Input, Checkbox, message, Empty, Radio, Table } from 'antd';
+import { Select, Button, Space, Modal, Slider, Tag, Input, Checkbox, Empty, Radio, Table } from 'antd';
 import { RadarChartOutlined, LinkOutlined, EditOutlined, SearchOutlined, AimOutlined } from '@ant-design/icons';
-import ReactECharts from 'echarts-for-react/esm/core';
+import ReactECharts from './InteractiveChart';
 import echarts from '../echartsSetup';
 import { getProjects, getCompetitors, getFeatures, getAllScoresForRefs, saveScore, getProjectBOMs, getCompetitorBOMs, getModuleNames, getModuleFeatureLinks, setModuleFeatureLinks } from '../db';
 import { chartTooltip, chartTextMuted, chartSplitLine } from '../chartTheme';
@@ -154,7 +156,7 @@ export default function CompetitivenessRadar() {
   const perCostOption = radarProducts.length === 0 || !anyCostLinked ? null : {
     tooltip: {
       ...chartTooltip('axis'),
-      valueFormatter: (v: number) => (v !== null && v !== undefined ? `¥${Number(v).toFixed(2)}/分` : '—'),
+      valueFormatter: (v: number) => (v !== null && v !== undefined ? `¥${formatMoney(Number(v))}/分` : '—'),
     },
     legend: { data: radarProducts.map(p => p.name), top: 0, right: 0, textStyle: { color: chartTextMuted(), fontSize: 11 } },
     grid: { left: 55, right: 20, top: 32, bottom: 5, containLabel: true },
@@ -434,8 +436,8 @@ export default function CompetitivenessRadar() {
         const noLink = !anyCostLinked;
         return (noCost.length > 0 || noScore.length > 0 || noLink) ? (
           <div style={{ marginBottom: 10, padding: '6px 10px', background: '#FFF7E6', border: '1px solid #FFE7BA', borderRadius: 8, fontSize: 11.5, color: '#B45309', display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-            {noCost.length > 0 && <span>⚠️ {noCost.map(p => p.name).join('、')} 无成本数据（成本竞争力/长城图成本差不完整）</span>}
-            {noScore.length > 0 && <span>⚠️ {noScore.map(p => p.name).join('、')} 未评分（雷达特性维度空白）</span>}
+            {noCost.length > 0 && <span><EmojiIcon e="⚠️" /> {noCost.map(p => p.name).join('、')} 无成本数据（成本竞争力/长城图成本差不完整）</span>}
+            {noScore.length > 0 && <span><EmojiIcon e="⚠️" /> {noScore.map(p => p.name).join('、')} 未评分（雷达特性维度空白）</span>}
             {noLink && <span><EmojiIcon e="⚠" /> 模块-特性关联未配置——先点「模块-特性关联」</span>}
           </div>
         ) : null;
@@ -488,7 +490,7 @@ export default function CompetitivenessRadar() {
                         </div>
                       </div>
                       <div style={{ marginLeft: 'auto', fontSize: 11, color: chartTextMuted(), alignSelf: 'flex-end' }}>
-                        BOM ¥{p.bomCost !== null ? p.bomCost.toFixed(2) : '—'}
+                        BOM ¥{p.bomCost !== null ? formatMoney(p.bomCost) : '—'}
                       </div>
                     </div>
                   </div>
@@ -532,8 +534,8 @@ export default function CompetitivenessRadar() {
                         if (!row) return null;
                         const isBest = r.best && r.best.prod.key === p.key && row.per !== null && row.per === r.best.per;
                         const score = row.score !== null && row.score !== undefined ? `${Number(row.score).toFixed(1)} 分` : '—';
-                        const cost = row.cost > 0 ? `¥${row.cost.toFixed(2)}` : '—';
-                        const per = row.per !== null ? `¥${row.per.toFixed(2)}/分` : '—';
+                        const cost = row.cost > 0 ? `¥${formatMoney(row.cost)}` : '—';
+                        const per = row.per !== null ? `¥${formatMoney(row.per)}/分` : '—';
                         return (
                           <div style={{ fontSize: 11.5, lineHeight: 1.55, fontVariantNumeric: 'tabular-nums' }}>
                             <div>{score}{row.score !== null && row.score !== undefined ? ' · ' + cost : ' · 未评分'}</div>
@@ -609,7 +611,7 @@ export default function CompetitivenessRadar() {
                     style={{ padding: '7px 10px', borderRadius: 6, cursor: 'pointer', marginBottom: 2, background: active ? '#EEF2FF' : 'transparent', border: active ? '1px solid #C7D2FE' : '1px solid transparent' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, alignItems: 'center' }}>
                       <b style={{ fontSize: 12.5 }}>{m.name}</b>
-                      <span style={{ fontSize: 10.5, color: '#94A3B8' }}>¥{m.total ? m.total.toFixed(2) : '0.00'}</span>
+                      <span style={{ fontSize: 10.5, color: '#94A3B8' }}>¥{m.total ? formatMoney(m.total) : '0.00'}</span>
                     </div>
                     <div style={{ marginTop: 3, display: 'flex', gap: 3, flexWrap: 'wrap' }}>
                       {features.filter(f => linked.includes(f.id)).map(f => (
@@ -682,7 +684,7 @@ export default function CompetitivenessRadar() {
               <Slider min={0} max={10} step={0.5} value={val} onChange={v => handleScore(f.id, v)} />
               <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                 {linked.length > 0 ? linked.map(l => (
-                  <Tag key={l.module} style={{ fontSize: 10.5, margin: 0 }}>📦 {l.module} · ¥{l.subtotal.toFixed(2)} · {l.ratio.toFixed(1)}%</Tag>
+                  <Tag key={l.module} style={{ fontSize: 10.5, margin: 0 }}><EmojiIcon e="📦" /> {l.module} · ¥{formatMoney(l.subtotal)} · {l.ratio.toFixed(1)}%</Tag>
                 )) : (
                   <span style={{ fontSize: 11, color: '#CBD5E1' }}>该产品暂无与此特性关联的模块——可到「模块-特性关联」中补充，让打分更有依据</span>
                 )}

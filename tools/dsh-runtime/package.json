@@ -1,0 +1,14 @@
+{
+  "name": "costhub-private-dsh-runtime",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subagent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subagent-fork-in-process": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-subagent-spawn-in-process": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tool-subagent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tool-subagent-control": "0.2.2-rc.5"
+  }
+}
+

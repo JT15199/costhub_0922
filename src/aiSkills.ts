@@ -5,7 +5,7 @@ export interface AiSkill { id: string; name: string; triggers: string[]; guide: 
 export const AI_SKILLS: AiSkill[] = [
   {
     id: 'trend', name: '行情洞察', triggers: ['行情', '洞察', '最新.*价格', '走势'],
-    guide: '两步必做：① query_material_insight 查本地历史与关联型号；②确需最新公开行情时调用 insight_material_trend。第二步只发送不含型号的通用物料名/品类/问题，先敏感审查再条件审批；未获批准禁止编造。',
+    guide: '公司原材/价格历史先 query_material_price_history：summary 用程序统计，chart 返回至多40个真实记录点，points 分页追溯；保持规格、单位、币种、价格口径及真实日期，不把原材涨跌当作整机可实现降本。公司价格和原稿只在本机读取，不外发。公开行情先 query_material_insight 查本地洞察，确需更新时调用 insight_material_trend；只发送通用名称/品类/公开问题，先审查及审批，不夹带公司数据。',
   },
   {
     id: 'quote', name: '审价', triggers: ['审价', '审这份', '报价合理', '议价'],
@@ -13,7 +13,7 @@ export const AI_SKILLS: AiSkill[] = [
   },
   {
     id: 'bom', name: 'BOM 拆解', triggers: ['bom', '拆解', '录入.*项目', '导入.*清单'],
-    guide: '用 import_bom_to_project：器件按名称+型号去重入库（复用已有）、自动归模块、写入项目 BOM；然后分析成本结构给降本建议。表格附件已自动识别，工具直接读取完整数据。',
+    guide: '原始 Excel 用 prepare_quote_import_review 按原单元格准备项目、配置与正式审核。比较本次附件价格或估算无价 BOM 用 write_excel.quote_analysis，系统保留原币种与来源。只有用户明确要求入库时才准备审核写入；通用电子料需要板卡或研发依据，供料重复行保留。',
   },
   {
     id: 'selling', name: '卖点价值', triggers: ['卖点', '价值分析', '模块价值'],

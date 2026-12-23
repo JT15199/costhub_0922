@@ -3,7 +3,7 @@
 // 方案 v2（非打断式）：
 //   settings ai_bridge_review === 'preview' → 自动链路不直发：挂入全局待确认队列（内存 + 事件广播）
 //   → 底部横幅「🔐 N 个洞察待确认」（CloudConfirmBar，App 级挂载，任何页面可见），随时查看/确认/跳过
-//   → 确认后触发 costhub-insight-request（App 监听 → scheduleAppInsight 继续自动洞察）
+//   → 批准后通过 costhub-cloud-pending 唤醒原等待者，继续同一调用栈
 //   'preview'（默认）→ 新主题进入条件审批；'auto' → 仅复用已落库且未过期的精确主题授权；设置读取失败 → 拒绝
 // C1 跳过记录保存 30 天；同一会话额外内存去重，防 60s 轮询反复打扰。C2 仍只在本会话忽略。
 import { invoke } from '@tauri-apps/api/core';
@@ -49,9 +49,11 @@ export interface CloudConfirmPayload {
   rememberTheme?: boolean;
   /** 用户在明确知悉软风险后强制批准。 */
   userOverride?: boolean;
+  approvalReason?: string;
   /** 本次请求属于哪个物料主题：同一轮洞察内"搜索票已批准 → 紧随的模型分析票自动放行"，不再问第二遍。 */
   topicMaterial?: string;
   topicCategory?: string;
+  topicRunId?: string;
   /** 正文由本应用的公开投影代码生成（cloudSafePublicText + 内置模板），不含新增本地数据。 */
   publicProjection?: boolean;
 }
@@ -59,6 +61,8 @@ export interface CloudConfirmPayload {
 export interface PendingConfirm extends CloudConfirmPayload {
   id: string;
   addedAt: string;
+  /** Set only while a persisted card is hydrated; one fresh background run may rebind it. */
+  recoveredAfterRestart?: boolean;
 }
 
 const PENDING_STORAGE_KEY = 'costhub-pending-approvals-v1';
@@ -105,7 +109,9 @@ let pendingList: PendingConfirm[] = (() => {
     if (typeof window === 'undefined' || !window.localStorage) return [];
     const raw = window.localStorage.getItem(PENDING_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((item): item is PendingConfirm => Boolean(item && item.id && item.material)) : [];
+    return Array.isArray(parsed) ? parsed
+      .filter((item): item is PendingConfirm => Boolean(item && item.id && item.material))
+      .map(item => item.sourceType === 'background_task' ? { ...item, recoveredAfterRestart: true } : item) : [];
   } catch { return []; }
 })();
 
@@ -122,27 +128,29 @@ export function setApprovalBinding(binding: Partial<CloudConfirmPayload> | null)
 export function clearApprovalBinding(): void { approvalBinding = null; }
 
 const confirmedKeys = new Set<string>(); // 本会话已确认放行（后续轮询直接放行）
-const skippedKeys = new Set<string>();   // 本会话已跳过（后续轮询不再询问）
 const approvedScopes = new Map<string, CloudConfirmPayload & { grantId?: number; payloadHash?: string; expiresAt?: string }>(); // 专用云端网关的一次会话审批范围
 const approvedByPendingId = new Map<string, CloudConfirmPayload & { grantId?: number; payloadHash?: string; expiresAt?: string }>();
 const approvedC2 = new Map<string, CloudConfirmPayload & { grantId?: number; payloadHash?: string; expiresAt?: string }>();
-/** 已批准过的物料主题（物料名 → 过期时间）：同一轮洞察的后续步骤据此自动放行。 */
+/** 已批准的短时主题许可只供同一 run、物料和品类的公开投影后续步骤使用。 */
 const approvedTopics = new Map<string, number>();
 
-function topicKeyOf(material?: string): string {
-  return String(material || '').trim();
+function topicKeyOf(material?: string, category?: string, runId?: string): string {
+  const run = String(runId || '').trim();
+  const item = String(material || '').trim().toLocaleLowerCase();
+  const kind = String(category || '').trim().toLocaleLowerCase();
+  return run && item && kind ? JSON.stringify([run, item, kind]) : '';
 }
 
 /** 记录"这个物料主题已获批准"（仅供同一轮洞察的模型分析票复用，不再问第二次）。 */
-export function markTopicApproved(material?: string, _category?: string, ttlMs = 30 * 60_000): void {
-  const key = topicKeyOf(material);
+export function markTopicApproved(material?: string, category?: string, runId?: string, ttlMs = 30 * 60_000): void {
+  const key = topicKeyOf(material, category, runId);
   // "公开上下文"是 C1_PUBLIC_CONTEXT 的固定 scope 名，不是物料主题，不能进主题表。
-  if (!key || key === '公开上下文') return;
+  if (!key || String(material || '').trim() === '公开上下文') return;
   approvedTopics.set(key, Date.now() + ttlMs);
 }
 
-export function isTopicApproved(material?: string, _category?: string, now = Date.now()): boolean {
-  const expiry = approvedTopics.get(topicKeyOf(material));
+export function isTopicApproved(material?: string, category?: string, runId?: string, now = Date.now()): boolean {
+  const expiry = approvedTopics.get(topicKeyOf(material, category, runId));
   return Boolean(expiry && expiry > now);
 }
 
@@ -153,12 +161,12 @@ export function isTopicApproved(material?: string, _category?: string, now = Dat
  *   用户原话："我们有自己的信息审查机构啊，像铜这种有什么敏感的么？可以直接自己通过"。
  *   本应用有**两层不可关闭的代码级审查**——safeQuery 的硬/软规则 + Rust 网关的字段/域名/载荷绑定，
  *   人点一下并不增加安全性，只是增加打扰。所以现在默认：审查零命中 + 网关可接受 → 直接签发。
- *   仍然强制出卡的情形：命中硬规则的（金额/供应商/项目/内部字段）、C2 抽象分析、非公开投影的整份正文、
+ *   仍然强制出卡的情形：命中硬规则的（金额/供应商/项目/内部字段）、未人工批准过的 C2 抽象分析、非公开投影的整份正文、
  *   以及审查结果缺失（unreviewed）。用户随时可以在 设置 → AI 协作 把开关关回"每次都要我确认"。
  */
 const AUTO_APPROVE_CLEAN_KEY = 'cloud_auto_approve_clean';
 export async function isCleanAutoApproveEnabled(): Promise<boolean> {
-  try { return (await getSetting(AUTO_APPROVE_CLEAN_KEY, '1')) !== '0'; } catch { return true; }
+  try { return (await getSetting(AUTO_APPROVE_CLEAN_KEY, '1')) !== '0'; } catch { return false; }
 }
 export async function setCleanAutoApprove(enabled: boolean): Promise<void> {
   await setSetting(AUTO_APPROVE_CLEAN_KEY, enabled ? '1' : '0');
@@ -167,6 +175,26 @@ export const C1_SKIP_TTL_DAYS = 30;
 const SKIPPED_SETTING = 'ai_insight_skipped_keys_v1';
 const persistedSkippedUntil = new Map<string, number>();
 let skippedLoaded: Promise<void> | null = null;
+let skippedWrite = Promise.resolve();
+
+// 拒绝按物料主题生效；批准仍按 pendingKey 精确绑定正文、端点与请求，不能共用宽松的键。
+function ignoredTopicKey(p: CloudConfirmPayload): string {
+  if (p.scopeLevel === 'C2') return '';
+  const material = String(p.topicMaterial || p.material || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+  return material ? JSON.stringify([p.scopeLevel === 'C1_PUBLIC_CONTEXT' && !p.topicMaterial ? 'C1_PUBLIC_CONTEXT' : 'C1', material]) : '';
+}
+
+function ignoredUntil(p: CloudConfirmPayload): number {
+  const key = ignoredTopicKey(p);
+  const expiresAt = key ? persistedSkippedUntil.get(key) || 0 : 0;
+  return expiresAt > Date.now() ? expiresAt : 0;
+}
+
+function ignoredError(p: CloudConfirmPayload): Error {
+  return Object.assign(new Error(`已按你的选择 30 天内忽略「${p.topicMaterial || p.material}」的外发请求（至 ${new Date(ignoredUntil(p)).toLocaleDateString('zh-CN')}）；本次未外发。请继续本地读取、BOM 识别和审核，不要换问题或渠道再次申请同类外发。`), {
+    name: 'CloudApprovalError', failureKind: 'blocked', reasonCode: 'CLOUD_IGNORED_30D',
+  });
+}
 
 async function loadPersistedSkipped(): Promise<void> {
   if (!skippedLoaded) {
@@ -177,30 +205,41 @@ async function loadPersistedSkipped(): Promise<void> {
         const now = Date.now();
         Object.entries(stored).forEach(([key, until]) => {
           const expiresAt = Number(until);
-          if (Number.isFinite(expiresAt) && expiresAt > now) persistedSkippedUntil.set(key, expiresAt);
+          if (!Number.isFinite(expiresAt) || expiresAt <= now) return;
+          // 兼容旧记录的精确请求键；保留剩余期限，不重新延长 30 天。
+          const old = key.split('||');
+          const topicKey = old.length >= 13 && ['C1', 'C1_PUBLIC_MODEL', 'C1_NATIVE_SEARCH', 'C1_PUBLIC_CONTEXT'].includes(old[0])
+            ? ignoredTopicKey({ material: old[7], category: old[8], scopeLevel: old[0] as CloudConfirmPayload['scopeLevel'] }) : key;
+          persistedSkippedUntil.set(topicKey, Math.max(expiresAt, persistedSkippedUntil.get(topicKey) || 0));
         });
+        const ignored = pendingList.filter(item => ignoredUntil(item));
+        if (ignored.length) {
+          for (const item of ignored) recordApprovalHistory({ requestId: item.requestId, sessionId: item.sessionId, material: item.material, category: item.category, scopeLevel: item.scopeLevel, status: 'ignored_30d', previewJson: item.previewJson, note: '按已保存的 30 天忽略记录停止外发' });
+          pendingList = pendingList.filter(item => !ignored.includes(item));
+          persistPendingList();
+          notifyPending();
+        }
       } catch { /* 老库/设置不可用时退回会话级去重 */ }
     })();
   }
   await skippedLoaded;
 }
 
-async function persistSkippedKey(key: string): Promise<void> {
-  await loadPersistedSkipped();
-  const expiresAt = Date.now() + C1_SKIP_TTL_DAYS * 86400000;
-  persistedSkippedUntil.set(key, expiresAt);
-  try {
-    await setSetting(SKIPPED_SETTING, JSON.stringify(Object.fromEntries(persistedSkippedUntil)));
-  } catch { /* 持久化失败仍保留本次会话的跳过结果 */ }
+async function persistSkippedKey(): Promise<void> {
+  // 并发导入/巡视可能同时忽略多个主题；串行落库，防止较早的快照覆盖较新的选择。
+  skippedWrite = skippedWrite.catch(() => {}).then(() => setSetting(SKIPPED_SETTING, JSON.stringify(Object.fromEntries(persistedSkippedUntil))));
+  await skippedWrite;
 }
 
-function pendingKey(p: CloudConfirmPayload): string {
+function pendingKey(p: CloudConfirmPayload, recoveredBackground = false): string {
+  // 只让刚从持久化恢复的非 C2 后台卡忽略旧 run ID；存活任务仍按各自 run 隔离。
+  const backgroundRetry = recoveredBackground && p.sourceType === 'background_task' && p.scopeLevel !== 'C2';
   return [
     p.scopeLevel || 'C1',
-    p.sessionId || '',
-    p.runId || '',
-    p.messageId || '',
-    p.requestId || '',
+    backgroundRetry ? '' : p.sessionId || '',
+    backgroundRetry ? '' : p.runId || '',
+    backgroundRetry ? '' : p.messageId || '',
+    backgroundRetry ? '' : p.requestId || '',
     String(p.payloadVersion || 1),
     p.sourceType || '',
     p.material,
@@ -210,6 +249,11 @@ function pendingKey(p: CloudConfirmPayload): string {
     p.requestUrl || '',
     p.previewJson || '',
   ].join('||');
+}
+
+function pendingRequestMatches(existing: PendingConfirm, candidate: CloudConfirmPayload): boolean {
+  return pendingKey(existing) === pendingKey(candidate)
+    || (existing.recoveredAfterRestart === true && pendingKey(existing, true) === pendingKey(candidate, true));
 }
 
 function notifyPending() {
@@ -242,7 +286,7 @@ function addPendingConfirm(payload: CloudConfirmPayload): PendingConfirm {
     addedAt: new Date().toLocaleTimeString('zh-CN', { hour12: false }).slice(0, 5),
   };
   dedupePending();
-  const existing = pendingList.find(current => pendingKey(current) === pendingKey(item));
+  const existing = pendingList.find(current => pendingRequestMatches(current, item));
   if (existing) return existing;
   pendingList = [...pendingList, item];
   persistPendingList();
@@ -251,6 +295,7 @@ function addPendingConfirm(payload: CloudConfirmPayload): PendingConfirm {
 }
 
 export function getPendingConfirms(): PendingConfirm[] {
+  void loadPersistedSkipped();
   dedupePending();
   return [...pendingList];
 }
@@ -307,7 +352,7 @@ export async function revisePendingConfirm(id: string, patch: { material?: strin
 
 export function getApprovedCloudRequest(requestId: string): CloudConfirmPayload | undefined {
   if (!requestId) return undefined;
-  return [...approvedScopes.values()].find(item => item.requestId === requestId)
+  return [...approvedScopes.values()].find(item => item.requestId === requestId && !ignoredUntil(item))
     || pendingList.find(item => item.requestId === requestId);
 }
 
@@ -427,7 +472,9 @@ export async function prepareCloudConfirmPayload(payload: CloudConfirmPayload): 
 
 /** 是否允许这条卡走到"签发授权"（硬命中与网关不接受的内容一律不发，只能改名/换通道）。 */
 export function approvalGate(item: CloudConfirmPayload): { ok: boolean; reason?: string } {
-  if (item.riskLevel === 'hard' && !item.userOverride) {
+  // Hard findings are a non-overridable privacy boundary. `userOverride` is
+  // reserved for soft-risk review and must never turn a blocked payload into a grant.
+  if (item.riskLevel === 'hard') {
     return { ok: false, reason: '命中本地业务信息（金额/供应商/项目/内部字段），网关不允许外发——请用「建议通用名」后再发。' };
   }
   if (item.gatewayAcceptable === false) {
@@ -450,17 +497,23 @@ export async function confirmPending(id: string, options: { remember?: boolean }
 /**
  * 这条请求能否不打扰用户直接放行：
  *   ① 同一轮洞察里，搜索主题刚刚由用户批准过 → 紧随其后的"公开模型分析"票自动放行（内容就是把已批准的公开搜索结果交给模型整理）；
- *   ② 用户打开了「审查通过的公开主题自动放行」→ 本地审查零命中（无金额/供应商/项目/型号/规格）+ 网关可接受 → 直接签发。
+ *   ② 同一 run/material/category 已批准的公开主题 → 后续安全 C1 查询不重复出卡，但每个载荷仍独立签票；
+ *   ③ 用户打开了「审查通过的公开主题自动放行」→ 本地审查零命中（无金额/供应商/项目/型号/规格）+ 网关可接受 → 直接签发。
  * 任何命中、C2 抽象分析、以及非公开投影的整份正文，仍然照常出卡让用户决定。
  */
 async function autoApproveDecision(item: CloudConfirmPayload): Promise<{ ok: boolean; reason?: string }> {
   if (item.scopeLevel === 'C2') return { ok: false };
   const clean = item.riskLevel === 'clear' && item.gatewayAcceptable !== false;
   const policyOn = await isCleanAutoApproveEnabled();
+  if (item.scopeLevel === 'C1' && clean && isTopicApproved(item.material, item.category, item.runId)) {
+    return { ok: true, reason: '同一轮洞察中已批准的公开主题；本次仍单独绑定载荷并签发授权' };
+  }
   if (item.scopeLevel === 'C1_PUBLIC_CONTEXT') {
     // 同一轮洞察的"公开模型分析"票：搜索主题刚由用户批准过，这一步只是把已批准的公开结果交给模型整理。
     if (!item.publicProjection) return { ok: false };
-    if (isTopicApproved(item.topicMaterial, item.topicCategory)) return { ok: true, reason: '同一轮洞察的搜索主题刚刚已获批准' };
+    if (item.topicRunId && item.runId === item.topicRunId && isTopicApproved(item.topicMaterial, item.topicCategory, item.topicRunId)) {
+      return { ok: true, reason: '同一轮洞察的搜索主题刚刚已获批准' };
+    }
     return clean && policyOn ? { ok: true, reason: '公开投影正文 + 本地审查零命中（已开启自动放行）' } : { ok: false };
   }
   // 其他作用域仍按"新主题先审批"：只有用户开启"审查通过自动放行"时才自动签发。
@@ -469,6 +522,7 @@ async function autoApproveDecision(item: CloudConfirmPayload): Promise<{ ok: boo
 
 /** 签发授权（用户批准与自动放行共用同一条路径，保证审计一致）。 */
 async function issueGrant(item: CloudConfirmPayload & { id?: string }, record?: string): Promise<CloudConfirmPayload & { grantId?: number; payloadHash?: string; expiresAt?: string }> {
+  if (ignoredUntil(item)) throw ignoredError(item);
   const remember = Boolean(item.rememberTheme);
   const themeGrant = remember && (item.scopeLevel === 'C1' || item.scopeLevel === 'C1_PUBLIC_MODEL' || !item.scopeLevel);
   const key = pendingKey(item);
@@ -480,33 +534,20 @@ async function issueGrant(item: CloudConfirmPayload & { id?: string }, record?: 
     payloadHash: item.payloadHash,
     previewJson: item.previewJson,
     expiresMinutes: themeGrant ? 10080 : 30,
-    grantClass: themeGrant ? 'theme' : 'payload',
+    grantClass: themeGrant ? 'theme' : item.scopeLevel === 'C2' && record === '用户批准' ? 'repeat_exact' : 'payload',
     requestUrl: item.requestUrl,
     requestMethod: item.requestMethod,
   });
-  const approved = { ...item, grantId: Number(grant.id), payloadHash: grant.payload_hash, expiresAt: grant.expires_at };
+  if (ignoredUntil(item)) throw ignoredError(item);
+  const approved = { ...item, grantId: Number(grant.id), payloadHash: grant.payload_hash, expiresAt: grant.expires_at, approvalReason: record || item.approvalReason || 'approved' };
   if (item.id) approvedByPendingId.set(item.id, approved);
   if (record) recordApprovalHistory({ requestId: item.requestId, sessionId: item.sessionId, material: item.material, category: item.category, scopeLevel: item.scopeLevel, status: 'auto_approved', previewJson: item.previewJson, note: record });
   if (item.scopeLevel === 'C2') approvedC2.set(key, approved);
   else { confirmedKeys.add(key); approvedScopes.set(key, { ...approved, ...payload }); }
-  markTopicApproved(item.topicMaterial || item.material, item.topicCategory || item.category);
+  if (item.scopeLevel !== 'C2') markTopicApproved(item.topicMaterial || item.material, item.topicCategory || item.category, item.runId);
   try { window.dispatchEvent(new Event('costhub-cloud-approval-changed')); } catch { }
-  // ⚠️ 2026-09-21（用户："让我反复确认云端行情查询提交，这个是个大bug"）——
-  // 根因：`costhub-insight-request` 这个"批准后继续"的事件**只有监听方、从来没有派发方**，
-  // 所以点批准之后什么都不会发生：既不会继续当前调用栈，也不会自动重跑，用户只能自己重新发一遍
-  // （于是又看到一次审批流程）＝"反复确认"。
-  // 现在签发授权后立刻派发，并带上物料/品类，让监听方即使没有记住原始提问也能直接继续云端查询。
-  try {
-    window.dispatchEvent(new CustomEvent('costhub-insight-request', {
-      detail: {
-        material: item.material,
-        category: item.category,
-        requirementKind: item.requirementKind,
-        scopeLevel: item.scopeLevel || 'C1',
-        pendingId: item.id,
-      },
-    }));
-  } catch { /* 非浏览器环境忽略 */ }
+  // 不广播“按物料重新洞察”：waitForCloudApproval 的原调用栈由 removePendingConfirm
+  // 发出的 costhub-cloud-pending 唤醒，避免 AiPanel 和 App 各自再启动一条任务。
   return approved;
 }
 
@@ -534,8 +575,10 @@ export function stripApprovalMarker(text: unknown): string {
 export async function approvePending(id: string, options: { remember?: boolean; force?: boolean } = {}): Promise<{ ok: boolean; reason?: string }> {
   const item = pendingList.find(x => x.id === id);
   if (!item) return { ok: false, reason: '这条审批已经处理过了' };
+  await loadPersistedSkipped();
+  if (ignoredUntil(item)) return { ok: false, reason: ignoredError(item).message };
   if (!(await cloudNetworkEnabled())) return { ok: false, reason: '当前是纯本地模式，云端发送已关闭（设置 → AI 协作）' };
-  const target: CloudConfirmPayload = options.force ? { ...item, userOverride: true, riskLevel: item.riskLevel === 'hard' ? 'hard' : 'clear' } : item;
+  const target: CloudConfirmPayload = options.force ? { ...item, userOverride: true } : item;
   const gate = approvalGate(target);
   if (!gate.ok) return { ok: false, reason: gate.reason };
   await issueGrant({ ...target, rememberTheme: Boolean(options.remember ?? item.rememberTheme) }, '用户批准');
@@ -584,11 +627,24 @@ export async function switchPendingToPublicModel(id: string): Promise<{ ok: bool
 export async function skipPending(id: string, options: { longTerm?: boolean } = {}): Promise<boolean> {
   const item = pendingList.find(x => x.id === id);
   if (!item) return false;
-  const key = pendingKey(item);
   const longTerm = Boolean(options.longTerm && item.scopeLevel !== 'C2');
-  if (longTerm) { skippedKeys.add(key); await persistSkippedKey(key); }
-  recordApprovalHistory({ requestId: item.requestId, sessionId: item.sessionId, material: item.material, category: item.category, scopeLevel: item.scopeLevel, status: longTerm ? 'ignored_30d' : 'rejected', previewJson: item.previewJson });
-  removePendingConfirm(id);
+  const key = ignoredTopicKey(item);
+  if (longTerm && !key) throw new Error('当前请求没有明确的物料主题，无法保存 30 天忽略；请先选择“拒绝并终止本次”。');
+  let save: Promise<void> | undefined;
+  if (longTerm) {
+    await loadPersistedSkipped();
+    persistedSkippedUntil.set(key, Date.now() + C1_SKIP_TTL_DAYS * 86400000);
+    save = persistSkippedKey();
+  }
+  const removed = pendingList.filter(current => current.id === id || (longTerm && ignoredTopicKey(current) === key));
+  for (const current of removed) recordApprovalHistory({ requestId: current.requestId, sessionId: current.sessionId, material: current.material, category: current.category, scopeLevel: current.scopeLevel, status: longTerm ? 'ignored_30d' : 'rejected', previewJson: current.previewJson });
+  pendingList = pendingList.filter(current => !removed.includes(current));
+  persistPendingList();
+  notifyPending();
+  if (save) {
+    try { await save; }
+    catch { throw new Error('本次及当前应用内的同类外发已停止；30 天忽略未能保存，重启后可能失效。请检查数据文件是否可写。'); }
+  }
   return true;
 }
 
@@ -601,19 +657,15 @@ export async function confirmAllPending(): Promise<void> {
 
 export async function skipAllPending(options: { longTerm?: boolean } = {}): Promise<void> {
   const items = [...pendingList];
-  for (const item of items) {
-    const key = pendingKey(item);
-    if (options.longTerm && item.scopeLevel !== 'C2') { skippedKeys.add(key); await persistSkippedKey(key); }
-  }
-  clearAllPending();
+  for (const item of items) await skipPending(item.id, options);
 }
 
-/** C2 每次都要审批：确认后只提供一次精确请求体放行，不复用历史主题。 */
-export async function requestC2Approval(input: C2Payload & { previewJson: string; requestUrl?: string }): Promise<boolean> {
-  if (!(await cloudNetworkEnabled())) return false;
+type C2ApprovalInput = C2Payload & { previewJson: string; requestUrl?: string };
+
+async function c2ApprovalPayload(input: C2ApprovalInput): Promise<CloudConfirmPayload | null> {
   const checked = sanitizeC2Payload(input);
-  if (!checked.ok || !input.previewJson || input.previewJson.length > 200_000) return false;
-  const payload: CloudConfirmPayload = {
+  if (!checked.ok || !input.previewJson || input.previewJson.length > 200_000) return null;
+  return {
     material: checked.payload.domain,
     category: 'C2',
     question: checked.payload.question,
@@ -625,14 +677,33 @@ export async function requestC2Approval(input: C2Payload & { previewJson: string
     requirementKind: 'analysis',
     requirementTitle: 'C2 抽象分析 · ' + checked.payload.domain,
   };
+}
+
+/** C2 仅复用人工批准过的相同正文和端点；每次外发仍签发新的单次票。 */
+export async function requestC2Approval(input: C2ApprovalInput): Promise<boolean> {
+  if (!(await cloudNetworkEnabled())) return false;
+  const payload = await c2ApprovalPayload(input);
+  if (!payload) return false;
   const key = pendingKey(payload);
+  if (pendingList.some(item => pendingKey(item) === key)) return false;
   if (approvedC2.has(key)) return true;
-  if (skippedKeys.has(key) || pendingList.some(item => pendingKey(item) === key)) return false;
+  try {
+    const { getValidApprovalGrant } = await import('./db/ai');
+    const previous = await getValidApprovalGrant({
+      material: payload.material, category: payload.category, question: payload.question,
+      payloadHash: payload.payloadHash, scopeLevel: 'C2', requestUrl: payload.requestUrl,
+      grantClass: 'repeat_exact',
+    });
+    if (previous && approvalGate(payload).ok) {
+      await issueGrant(payload, '30 分钟内复用人工批准的相同 C2 脱敏正文与端点');
+      return true;
+    }
+  } catch { /* 授权查询或签票失败时回到人工审批 */ }
   addPendingConfirm(payload);
   return false;
 }
 
-export function takeC2Approval(input: C2Payload & { previewJson: string; requestUrl?: string }): (CloudConfirmPayload & { reviewed: true; grantId?: number; payloadHash?: string; expiresAt?: string }) | null {
+export function takeC2Approval(input: C2ApprovalInput): (CloudConfirmPayload & { reviewed: true; grantId?: number; payloadHash?: string; expiresAt?: string }) | null {
   const payload: CloudConfirmPayload = {
     material: input.domain,
     category: 'C2',
@@ -640,6 +711,7 @@ export function takeC2Approval(input: C2Payload & { previewJson: string; request
     scopeLevel: 'C2',
     previewJson: input.previewJson,
     requestUrl: input.requestUrl || '',
+    requestMethod: 'POST',
   };
   const key = pendingKey(payload);
   const approval = approvedC2.get(key);
@@ -648,10 +720,54 @@ export function takeC2Approval(input: C2Payload & { previewJson: string; request
   return { ...approval, reviewed: true };
 }
 
+/** Wait for this exact C2 request; approval resumes the original caller and consumes its one-shot grant. */
+export async function waitForC2Approval(input: C2ApprovalInput, signal?: AbortSignal) {
+  const stopped = (message: string) => Object.assign(new Error(message), { name: 'CloudApprovalError' });
+  const unavailable = (message: string) => Object.assign(new Error(message), { name: 'CloudApprovalUnavailableError' });
+  if (signal?.aborted) throw stopped('云端请求已取消');
+  const payload = await c2ApprovalPayload(input);
+  if (!payload) throw Object.assign(new Error('C2 请求未通过脱敏校验或超过长度限制'), { name: 'CloudApprovalValidationError' });
+  const key = pendingKey(payload);
+  if (await requestC2Approval(input)) {
+    const approval = takeC2Approval(input);
+    if (approval) return approval;
+    throw unavailable('C2 单次审批已失效，请重新发起');
+  }
+  const pending = pendingList.find(item => pendingKey(item) === key);
+  if (!pending) throw unavailable('C2 云端发送未生成待审批卡，或已被跳过');
+
+  return new Promise<CloudConfirmPayload & { reviewed: true; grantId?: number; payloadHash?: string; expiresAt?: string }>((resolve, reject) => {
+    const finish = (error?: Error, approval?: CloudConfirmPayload & { reviewed: true; grantId?: number; payloadHash?: string; expiresAt?: string }) => {
+      clearTimeout(timer);
+      window.removeEventListener('costhub-cloud-pending', check);
+      signal?.removeEventListener('abort', abort);
+      if (error) reject(error);
+      else if (approval) resolve(approval);
+      else reject(stopped('已取消本次 C2 云端发送'));
+    };
+    const check = () => {
+      if (pendingList.some(item => item.id === pending.id)) return;
+      finish(undefined, takeC2Approval(input) || undefined);
+    };
+    const abort = () => {
+      removePendingConfirm(pending.id);
+      finish(stopped('云端请求已取消'));
+    };
+    const timer = setTimeout(() => {
+      removePendingConfirm(pending.id);
+      finish(stopped('等待 C2 发送确认超时，请重新发起分析'));
+    }, 30 * 60_000);
+    window.addEventListener('costhub-cloud-pending', check);
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    else check();
+  });
+}
+
 /**
  * 自动链路（autoInsight 等）请求云端发送：
  *   auto → 仅已有未过期精确授权时 true，否则进入待确认队列
- *   preview → 未处理过 → 挂入待确认队列并返回 false（本轮跳过，等用户确认后 costhub-insight-request 继续）
+ *   preview → 未处理过 → 挂入待确认队列并返回 false；等待型调用由 waitForCloudApproval 原栈续跑
  *              本会话已确认 → true；已跳过 → false（都不再打扰）
  */
 export async function requestCloudConfirm(payload: CloudConfirmPayload): Promise<boolean> {
@@ -661,6 +777,7 @@ export async function requestCloudConfirm(payload: CloudConfirmPayload): Promise
   const key = pendingKey(prepared);
   try {
     await loadPersistedSkipped();
+    if (ignoredUntil(prepared)) return false;
     const { approvalPayloadHash, getValidApprovalGrant } = await import('./db/ai');
     let payloadHash = prepared.payloadHash;
     if (!payloadHash) {
@@ -676,9 +793,10 @@ export async function requestCloudConfirm(payload: CloudConfirmPayload): Promise
       scopeLevel: prepared.scopeLevel || 'C1',
       requestUrl: prepared.requestUrl,
     });
+    if (ignoredUntil(prepared)) return false;
     if (grant) {
-      approvedScopes.set(key, { ...prepared, grantId: Number(grant.id), payloadHash: grant.payload_hash, expiresAt: grant.expires_at });
-      markTopicApproved(prepared.topicMaterial || prepared.material, prepared.topicCategory || prepared.category);
+      approvedScopes.set(key, { ...prepared, grantId: Number(grant.id), payloadHash: grant.payload_hash, expiresAt: grant.expires_at, approvalReason: 'existing_grant' });
+      if (prepared.scopeLevel !== 'C2') markTopicApproved(prepared.topicMaterial || prepared.material, prepared.topicCategory || prepared.category, prepared.runId);
       return true;
     }
     confirmedKeys.delete(key);
@@ -686,8 +804,9 @@ export async function requestCloudConfirm(payload: CloudConfirmPayload): Promise
     // 能不打扰就不打扰：同一轮洞察的后续步骤、以及"审查零命中 + 用户开启自动放行"的公开主题，直接签发。
     try {
       const decision = await autoApproveDecision(prepared);
+      if (ignoredUntil(prepared)) return false;
       if (decision.ok) {
-        await issueGrant(prepared, decision.reason || '自动放行');
+        await issueGrant({ ...prepared, approvalReason: decision.reason || 'auto_approved' }, decision.reason || '自动放行');
         recordApprovalHistory({
           requestId: prepared.requestId, sessionId: prepared.sessionId, material: prepared.material, category: prepared.category,
           scopeLevel: prepared.scopeLevel, status: 'auto_approved', previewJson: prepared.previewJson, note: decision.reason,
@@ -695,8 +814,8 @@ export async function requestCloudConfirm(payload: CloudConfirmPayload): Promise
         return true;
       }
     } catch { /* 自动放行失败则照常出卡，不阻断流程 */ }
-    if (skippedKeys.has(key) || (persistedSkippedUntil.get(key) || 0) > Date.now()) return false;
-    if (pendingList.some(item => pendingKey(item) === key)) return false;
+    if (ignoredUntil(prepared)) return false;
+    if (pendingList.some(item => pendingRequestMatches(item, prepared))) return false;
     addPendingConfirm(prepared);
     return false;
   } catch {
@@ -716,10 +835,31 @@ export async function waitForCloudApproval(payload: CloudConfirmPayload, signal?
     throw Object.assign(new Error(String((error as Error)?.message || error)), { name: 'CloudApprovalValidationError' });
   }
   await requestCloudConfirm(prepared);
+  if (ignoredUntil(prepared)) throw ignoredError(prepared);
   const key = pendingKey(prepared);
-  const initialPending = pendingList.find(item => pendingKey(item) === key);
+  const initialPending = pendingList.find(item => pendingRequestMatches(item, prepared));
+  if (initialPending?.recoveredAfterRestart && prepared.sourceType === 'background_task' && prepared.scopeLevel !== 'C2') {
+    pendingList = pendingList.map(item => item.id === initialPending.id
+      ? { ...item, ...prepared, id: item.id, addedAt: item.addedAt, recoveredAfterRestart: false }
+      : item);
+    persistPendingList();
+    notifyPending();
+  }
   const trackedId = initialPending?.id;
-  const approval = () => trackedId ? approvedByPendingId.get(trackedId) : approvedScopes.get(key);
+  const approval = () => {
+    const granted = trackedId ? approvedByPendingId.get(trackedId) : approvedScopes.get(key);
+    if (!granted || prepared.sourceType !== 'background_task') return granted;
+    // A fresh background run can attach to a persisted exact-payload card. Rebind
+    // audit context to this live caller while keeping the issued grant unchanged.
+    return {
+      ...granted,
+      ...prepared,
+      grantId: granted.grantId,
+      payloadHash: granted.payloadHash,
+      expiresAt: granted.expiresAt,
+      approvalReason: granted.approvalReason,
+    };
+  };
   if (approval()) return { ...approval()!, reviewed: true as const };
   if (!(trackedId ? pendingList.some(item => item.id === trackedId) : pendingList.some(item => pendingKey(item) === key))) {
     const mode = await cloudNetworkMode();
@@ -737,6 +877,7 @@ export async function waitForCloudApproval(payload: CloudConfirmPayload, signal?
       else resolve({ ...approval()!, reviewed: true });
     };
     const check = () => {
+      if (ignoredUntil(prepared)) { finish(ignoredError(prepared)); return; }
       const stillPending = trackedId ? pendingList.some(item => item.id === trackedId) : pendingList.some(item => pendingKey(item) === key);
       if (stillPending) return;
       finish(approval() ? undefined : stopped('已取消本次云端发送'));
@@ -763,8 +904,8 @@ export function getCloudApproval(material: string, category = '', requestUrl = '
     const stored = String(x.requestUrl || '');
     return stored === requestUrl || (!!stored && stored.startsWith(requestUrl));
   };
-  const exact = [...approvedScopes.values()].find(x => sameRequest(x) && x.material === material && x.category === category && urlMatches(x) && (!previewJson || x.previewJson === previewJson) && (!x.expiresAt || new Date(x.expiresAt.replace(' ', 'T')).getTime() > Date.now()));
-  const fallback = exact || (!requestUrl && requestId ? [...approvedScopes.values()].find(x => sameRequest(x) && x.material === material && x.category === category && (!x.expiresAt || new Date(x.expiresAt.replace(' ', 'T')).getTime() > Date.now())) : null);
+  const exact = [...approvedScopes.values()].find(x => !ignoredUntil(x) && sameRequest(x) && x.material === material && x.category === category && urlMatches(x) && (!previewJson || x.previewJson === previewJson) && (!x.expiresAt || new Date(x.expiresAt.replace(' ', 'T')).getTime() > Date.now()));
+  const fallback = exact || (!requestUrl && requestId ? [...approvedScopes.values()].find(x => !ignoredUntil(x) && sameRequest(x) && x.material === material && x.category === category && (!x.expiresAt || new Date(x.expiresAt.replace(' ', 'T')).getTime() > Date.now())) : null);
   if (fallback?.expiresAt && new Date(fallback.expiresAt.replace(' ', 'T')).getTime() <= Date.now()) {
     approvedScopes.delete(pendingKey(fallback));
     confirmedKeys.delete(pendingKey(fallback));
@@ -776,7 +917,7 @@ export function getCloudApproval(material: string, category = '', requestUrl = '
 export function findCloudApprovalForRequest(content: string): (CloudConfirmPayload & { reviewed: true; grantId?: number; payloadHash?: string; expiresAt?: string }) | null {
   let decoded = content || '';
   try { decoded = decodeURIComponent(decoded); } catch { /* 保留原文 */ }
-  const scope = [...approvedScopes.values()].find(x => (!x.expiresAt || new Date(x.expiresAt.replace(' ', 'T')).getTime() > Date.now()) && (decoded.includes(x.material) || (!!x.category && decoded.includes(x.category))));
+  const scope = [...approvedScopes.values()].find(x => !ignoredUntil(x) && (!x.expiresAt || new Date(x.expiresAt.replace(' ', 'T')).getTime() > Date.now()) && (decoded.includes(x.material) || (!!x.category && decoded.includes(x.category))));
   return scope ? { ...scope, reviewed: true } : null;
 }
 

@@ -1,9 +1,11 @@
+import { formatMoney } from './formatMoney';
 // AI 自主巡检（v2.3.19）：本地 AI 直接访问数据库，主动发现用户注意不到的细枝末节
 // 两层：①规则层（免费实时可测：数据质量/成本模式/占比异常）②AI 层（本地模型深度洞察全库模式）
 // 数据安全：仅本地模型（Ollama）读取全库摘要；云端模型不接入（与全局问询同边界）
 import { startOllamaStream, logLocalAICall } from './ollama';
 import { getSetting } from './db';
-import { replaceAuditFindings, type AuditFinding } from './auditStore';
+import { replaceAuditFindings, isDuplicateFinding, type AuditFinding } from './auditStore';
+export { normalizeFindingTitle, isDuplicateFinding } from './auditStore';
 import { bomExtendedCostStrict, sumBomCostStrict } from './ai/contracts';
 
 // ============ 规则层发现（纯函数，可单测） ============
@@ -169,7 +171,7 @@ export function computeAuditFingerprint(
   const totalCost = projects.reduce((s, p) => s + (bomsByProject[p.id] || []).reduce((x, b) => x + (bomExtendedCostStrict(b) ?? 0), 0), 0);
   const bomCount = Object.values(bomsByProject).reduce((s, b) => s + b.length, 0);
   const changes = (recentChanges || []).slice(0, 5).map((c: any) => c.id + ':' + (c.old_cost || 0) + '>' + (c.new_cost || 0)).join(',');
-  const insightsSig = (insights || []).slice(0, 5).map((i: any) => i.id + ':' + i.status).join(',');
+  const insightsSig = (insights || []).slice(0, 5).map((i: any) => i.id + ':' + (i.insight_json || '')).join(',');
   return JSON.stringify([projects.length, Math.round(totalCost), bomCount, Object.keys(suppliersByPart).length, skus.length, insights.length, changes, insightsSig]);
 }
 
@@ -186,15 +188,13 @@ export async function buildAuditContext(
     const boms = bomsByProject[p.id] || [];
     const values = boms.map(bomExtendedCostStrict);
     const total = values.some(value => value === null) ? null : values.reduce<number>((s, value) => s + (value ?? 0), 0);
-    const specs = p.category === '显示器'
-      ? [p.screen_size, p.resolution, p.refresh_rate, p.panel_type].filter(Boolean).join('/')
-      : (p.specs || '');
+    const specs = [...(p.category === '显示器' ? [p.screen_size, p.resolution, p.refresh_rate, p.panel_type] : []), p.category_specs, p.specs].filter(Boolean).join('/');
     const t = (targetsByProject[p.id] || []).map(x => `${x.domain}:${x.target_cost}`).join(',') || '无目标';
     const snaps = snapshotsByProject[p.id] || [];
     const snapInfo = snaps.length >= 2
       ? `最近快照 ${snaps[snaps.length - 1].bom_cost}（共 ${snaps.length} 条）`
       : `快照 ${snaps.length} 条`;
-    lines.push(`项目 ${p.code}[${p.name || ''}] ${p.project_type || ''} 规格(${specs}) BOM成本${total == null ? '待补证据' : '¥' + total.toFixed(2)} 目标(${t}) ${snapInfo}`);
+    lines.push(`项目 ${p.code}[${p.name || ''}] ${p.project_type || ''} 规格(${specs}) BOM成本${total == null ? '待补证据' : '¥' + formatMoney(total)} 目标(${t}) ${snapInfo}`);
   });
   // 模块成本分布（跨项目看模式）
   const modCosts: Record<string, { cost: number; projects: number }> = {};
@@ -222,52 +222,20 @@ export async function buildAuditContext(
 // AI 层容易换说法重复规则层/历史发现（如 AI"驱动板模块价格严重偏离市场均值" ≈ 规则"MNT-3201「驱动板」成本高于均值 99%"），
 // 归一化 + 4-gram 交叉包含 + 「实体」引用三重判定，重复的直接丢弃不产生新 unread
 
-export function normalizeFindingTitle(t: string): string {
-  return String(t || '')
-    .replace(/\d+(?:\.\d+)?/g, '')
-    .replace(/[¥￥%％·×xX()（）:：,，。.、+±\-\s]/g, '')
-    .toLowerCase();
-}
-
-function contains4gram(hay: string, needle: string): boolean {
-  for (let i = 0; i + 4 <= needle.length; i++) {
-    if (hay.includes(needle.slice(i, i + 4))) return true;
-  }
-  return false;
-}
-
-// 判定某条新发现是否与已有发现重复（标题语义相似 / 提到同一「实体」）
-export function isDuplicateFinding(title: string, existing: { title: string; detail?: string }[]): boolean {
-  const n = normalizeFindingTitle(title);
-  if (!n || n.length < 4) return false;
-  for (const e of existing) {
-    const m = normalizeFindingTitle(e.title);
-    if (!m || m.length < 4) continue;
-    if (n === m || n.includes(m) || m.includes(n)) return true;
-    // 4-gram 交叉包含：AI"缺失目标成本设定" vs 规则"未设定目标成本"
-    if (m.length >= 6 && contains4gram(n, m)) return true;
-    if (n.length >= 6 && contains4gram(m, n)) return true;
-  }
-  // 「实体」引用：已有发现的「驱动板」「显示模块」等实体词出现在新标题里 → 视为重复
-  for (const e of existing) {
-    const ents = e.title.match(/「([^」]+)」/g) || [];
-    for (const ent of ents) {
-      const core = ent.slice(1, -1);
-      if (core.length >= 2 && title.includes(core)) return true;
-    }
-  }
-  return false;
-}
-
 // ============ 主流程 ============
 
 export interface AutoAuditResult { rules: number; ai: number; aiFailed: boolean; aiSkipped: boolean; }
 
-export async function runAutoAudit(): Promise<AutoAuditResult | null> {
-  const { getProjects, getProjectBOMs, getTargets, getProjectCostSnapshots, getInsights, getAllSkuDiffs } = await import('./db');
-  const { calcSkuCost } = await import('./skuCalc');
-  const { getPartSuppliers } = await import('./db');
+// ponytail: 单个 WebView 内串行巡检；多窗口共用任务时再改用数据库执行锁。
+let auditActive = false;
+export async function runAutoAudit(signal?: AbortSignal): Promise<AutoAuditResult | null> {
+  if (auditActive || signal?.aborted) return null;
+  auditActive = true;
   try {
+    const { getProjects, getProjectBOMs, getTargets, getProjectCostSnapshots, getInsights, getAllSkuDiffs } = await import('./db');
+    const { calcSkuCost } = await import('./skuCalc');
+    const { getPartSuppliers } = await import('./db');
+    if (signal?.aborted) return null;
     const projects = await getProjects('', '', '');
     const [bomsByP, targetsByP, snapsByP] = await Promise.all([
       Promise.all(projects.map((p: any) => getProjectBOMs(p.id))),
@@ -292,7 +260,7 @@ export async function runAutoAudit(): Promise<AutoAuditResult | null> {
     for (const s of skus2) {
       const baseState = sumBomCostStrict(bByP[s.project_id] || []);
       const baseCost = baseState.missing.length ? null : baseState.total;
-      const r = baseCost == null ? { cost: null } : calcSkuCost(bByP[s.project_id] || [], skuDiffsMap[s.id] || [], baseCost);
+      const r = baseCost == null ? { cost: null } : calcSkuCost(bByP[s.project_id] || [], skuDiffsMap[s.id] || [], baseCost,s);
       skuCostBySku[s.id] = { cost: r.cost, baseCost };
     }
     // 规则层
@@ -315,8 +283,8 @@ export async function runAutoAudit(): Promise<AutoAuditResult | null> {
           aiSkipped = true; // 数据无变化 → 不重复思考（规则层照跑，成本极低）
         } else {
           const ctxText = await buildAuditContext(projects, bByP, tByP, suppliersByPart, sByP, insights, skus2, skuCostBySku);
-          // 已知发现（未忽略的）→ 告诉 AI 不要重复
-          const existing = (await getAuditFindings()).filter((f: any) => f.source === 'ai' || f.source === 'rule');
+          // 忽略也属于已经看过的事实，不能换说法再次生成未读项。
+          const existing = (await getAuditFindings(true)).filter((f: any) => f.source === 'ai' || f.source === 'rule');
           const knownList = existing.slice(0, 12).map((f: any) => '- ' + f.title + '：' + (f.detail || '').slice(0, 60)).join('\n');
           // 本次变化摘要（新改价/快照异动/新情报）
           const changesSummary = [
@@ -325,7 +293,8 @@ export async function runAutoAudit(): Promise<AutoAuditResult | null> {
             insights.filter((i: any) => i.status === 'unread').length ? '有 ' + insights.filter((i: any) => i.status === 'unread').length + ' 条未读报价情报' : '',
           ].filter(Boolean).join('；') || '无明显变化';
           const perspective = AUDIT_PERSPECTIVES[meta.perspectiveIdx];
-          aiFindings = await aiAuditFindings(url, model, ctxText, rules, knownList, changesSummary, perspective);
+          aiFindings = await aiAuditFindings(url, model, ctxText, rules, knownList, changesSummary, perspective, signal);
+          if (signal?.aborted) return null;
           await saveAuditMeta(fp, nextIdx);
         }
       }
@@ -338,27 +307,34 @@ export async function runAutoAudit(): Promise<AutoAuditResult | null> {
     if (aiFindings.length > 0) {
       try {
         const { getAuditFindings } = await import('./auditStore');
-        const known: { title: string; detail?: string }[] = [
-          ...findings.map(f => ({ title: f.title, detail: f.detail })),
-          ...(await getAuditFindings()).map(f => ({ title: f.title, detail: f.detail })),
+        const known = [
+          ...findings,
+          ...(await getAuditFindings(true)),
         ];
-        aiKept = aiFindings.filter(f => !isDuplicateFinding(f.title, known));
+        aiKept = aiFindings.filter(f => {
+          if (isDuplicateFinding(f.title, known, f.objects)) return false;
+          known.push(f);
+          return true;
+        });
         if (aiKept.length < aiFindings.length) {
           console.info('[巡检去重] 丢弃 ' + (aiFindings.length - aiKept.length) + ' 条与规则/历史重复的 AI 发现');
         }
       } catch { /* 去重失败不阻断 */ }
     }
+    if (signal?.aborted) return null;
     findings.push(...aiKept);
     await replaceAuditFindings(findings);
     return { rules: rules.length, ai: aiKept.length, aiFailed, aiSkipped };
   } catch (e) {
     console.warn('自主巡检失败:', e);
     return null;
+  } finally {
+    auditActive = false;
   }
 }
 
 // AI 深度洞察：把全库摘要交给本地模型，找规则覆盖不到的"细枝末节"
-async function aiAuditFindings(url: string, model: string, ctxText: string, rules: Omit<AuditFinding, 'id' | 'created_at'>[], knownList: string, changesSummary: string, perspective: { name: string; focus: string }): Promise<Omit<AuditFinding, 'id' | 'created_at'>[]> {
+async function aiAuditFindings(url: string, model: string, ctxText: string, rules: Omit<AuditFinding, 'id' | 'created_at'>[], knownList: string, changesSummary: string, perspective: { name: string; focus: string }, signal?: AbortSignal): Promise<Omit<AuditFinding, 'id' | 'created_at'>[]> {
   const ruleSummary = rules.map(r => `- ${r.title}：${r.detail}`).join('\n') || '（规则层未发现）';
   const perspectiveLine = '本次思考角度：【' + perspective.name + '】' + perspective.focus + '。请主要从这个角度挖掘，也可以补充其他角度的重大发现。';
   const sysPrompt = '你是嵌入 CostHub 成本管理工具的资深成本分析师。系统已用规则检查了常见问题（见规则发现），你之前也做过几次巡检（见历史发现）。你的任务不是复述事实（物料涨跌是用户自己输入的，他都知道），也不是重复历史发现，而是输出有决策价值的、新鲜的洞察与建议：' + perspectiveLine + '。只输出 JSON（不要任何其他文字）：{"findings":[{"title":"简短标题","detail":"具体说明（引用真实数据）","suggestion":"给用户的建议/思路（一句话，可执行）","level":"warn或info","objects":["涉及项目/器件"]}]}。规则：1) 必须基于提供的数据，不能编造数字 2) 最多 2 条（2026-08-18 收紧：宁缺毋滥，重复/已读过的绝对不报） 3) 宁缺毋滥，只报真正值得行动的 4) 不要重复历史发现和规则已报的（用户已标记已读的视为已处理，不要再提） 5) 如果本次角度下确实没有新发现，输出 {"findings":[]}，不要硬凑。';
@@ -368,7 +344,7 @@ async function aiAuditFindings(url: string, model: string, ctxText: string, rule
     startOllamaStream(url, model,
       [{ role: 'system', content: sysPrompt }, { role: 'user', content: userPrompt }],
       t => { full += t; }, () => {}, () => resolve(), e => reject(new Error(e)),
-      { endpoint: 'native', json: true, think: false, num_predict: 4096, temperature: 0.3 },
+      { endpoint: 'native', json: true, think: false, num_predict: 4096, temperature: 0.3, signal },
     );
   });
   logLocalAICall({

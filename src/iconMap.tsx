@@ -15,22 +15,24 @@ import {
   PlusOutlined, ProfileOutlined, QuestionCircleOutlined,
   ReadOutlined, ReloadOutlined, SafetyOutlined, SaveOutlined,
   ScheduleOutlined, SolutionOutlined, StarOutlined, SyncOutlined,
-  UploadOutlined, DownloadOutlined, EyeOutlined, EyeInvisibleOutlined,
+  UploadOutlined, DownloadOutlined, EyeOutlined,
   GlobalOutlined, LockOutlined, UnlockOutlined, FireOutlined,
+  EditOutlined, PushpinOutlined, DeleteOutlined, CompassOutlined, CloudOutlined,
+  StopOutlined, PictureOutlined, SmileOutlined, FrownOutlined, LikeOutlined, DislikeOutlined,
 } from '@ant-design/icons';
 import React from 'react';
 
 // emoji → AntD 图标组件 映射表（同功能统一）
 export const EMOJI_ICONS: Record<string, React.ReactNode> = {
   // 状态类
-  '✅': <CheckCircleOutlined style={{ color: '#16A34A' }} />,
-  '❌': <CloseCircleOutlined style={{ color: '#DC2626' }} />,
-  '⚠️': <WarningOutlined style={{ color: '#D97706' }} />,
-  '💡': <BulbOutlined style={{ color: '#D97706' }} />,
+  '✅': <CheckCircleOutlined />,
+  '❌': <CloseCircleOutlined />,
+  '⚠': <WarningOutlined />,
+  '💡': <BulbOutlined />,
   '⏳': <ClockCircleOutlined />,
   '🔍': <SearchOutlined />,
   '🔧': <ToolOutlined />,
-  '⚙️': <SettingOutlined />,
+  '⚙': <SettingOutlined />,
   '🧠': <RobotOutlined />,
   '🤖': <RobotOutlined />,
   '📊': <BarChartOutlined />,
@@ -46,8 +48,8 @@ export const EMOJI_ICONS: Record<string, React.ReactNode> = {
   '📖': <ReadOutlined />,
   '🧩': <AppstoreOutlined />,
   '🏪': <ShopOutlined />,
-  '🏭': <BuildOutlined />,
-  '🏷️': <TagOutlined />,
+  '🏭': <ShopOutlined />,
+  '🏷': <TagOutlined />,
   '🏆': <TrophyOutlined />,
   '💰': <DollarOutlined />,
   '💎': <FundOutlined />,
@@ -61,106 +63,66 @@ export const EMOJI_ICONS: Record<string, React.ReactNode> = {
   '🔓': <UnlockOutlined />,
   '🔗': <LinkOutlined />,
   '🔄': <SyncOutlined />,
-  '🗑️': <DeleteOutlined />,
-  '✏️': <EditOutlined />,
+  '🗑': <DeleteOutlined />,
+  '✏': <EditOutlined />,
   '➕': <PlusOutlined />,
   '📥': <DownloadOutlined />,
   '📤': <UploadOutlined />,
-  '👁️': <EyeOutlined />,
-  '🚫': <EyeInvisibleOutlined />,
-  '🛡️': <SafetyOutlined />,
-  '🗂️': <InboxOutlined />,
+  '👁': <EyeOutlined />,
+  '🚫': <StopOutlined />,
+  '🛡': <SafetyOutlined />,
+  '🗂': <InboxOutlined />,
   '📋': <ProfileOutlined />,
   '⏰': <ScheduleOutlined />,
   '📉': <LineChartOutlined />,
   '🧾': <FileTextOutlined />,
-  '🖥️': <LaptopOutlined />,
+  '🖥': <LaptopOutlined />,
   '📱': <LaptopOutlined />,
   '🌐': <GlobalOutlined />,
-  '🛠️': <ToolOutlined />,
+  '🛠': <ToolOutlined />,
   '🧰': <ToolOutlined />,
   '🎨': <HighlightOutlined />,
   '🧪': <ExperimentOutlined />,
-  '🗄️': <DatabaseOutlined />,
+  '🗄': <DatabaseOutlined />,
   '📦': <InboxOutlined />,
   '🎓': <SolutionOutlined />,
   '💬': <MessageOutlined />,
   '📢': <NotificationOutlined />,
   '🧭': <CompassOutlined />,
-  '🖇️': <PaperClipOutlined />,
+  '🖇': <PaperClipOutlined />,
   '🔑': <KeyOutlined />,
   '❓': <QuestionCircleOutlined />,
   '💾': <SaveOutlined />,
-  '🗓️': <CalendarOutlined />,
+  '🗓': <CalendarOutlined />,
   '📑': <FileTextOutlined />,
-  '♻️': <ReloadOutlined />,
+  '♻': <ReloadOutlined />,
   '⚡': <ThunderboltOutlined />,
   '🧲': <AimOutlined />,
   '🪜': <AuditOutlined />,
+  '☁': <CloudOutlined />,
+  '🕐': <ClockCircleOutlined />,
+  '✗': <CloseCircleOutlined />,
+  '🔐': <SafetyOutlined />,
+  '🤔': <QuestionCircleOutlined />,
+  '🖼': <PictureOutlined />,
+  '😊': <SmileOutlined />,
+  '😡': <FrownOutlined />,
+  '✓': <CheckCircleOutlined />,
+  '💪': <ThunderboltOutlined />,
+  '👍': <LikeOutlined />,
+  '👎': <DislikeOutlined />,
 };
 
-// 工具函数：把字符串里的 emoji 替换为图标
+const iconPattern = new RegExp(`(${Object.keys(EMOJI_ICONS).sort((a, b) => b.length - a.length).map(key => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\uFE0F?').join('|')})`, 'u');
+
+// 仅供界面文案使用；保持文本顺序，业务数据和模型原文不经过替换。
 export function replaceEmoji(text: string): React.ReactNode {
-  // 按映射表替换（从长到短避免部分匹配）
-  const keys = Object.keys(EMOJI_ICONS).sort((a, b) => b.length - a.length);
-  const parts: React.ReactNode[] = [];
-  let remaining = text;
-  let matched = false;
-  for (const key of keys) {
-    const idx = remaining.indexOf(key);
-    if (idx !== -1) {
-      matched = true;
-      if (idx > 0) parts.push(remaining.slice(0, idx));
-      parts.push(<React.Fragment key={key}>{EMOJI_ICONS[key]}</React.Fragment>);
-      remaining = remaining.slice(idx + key.length);
-      // 重新开始匹配剩余部分
-      const rest = replaceEmoji(remaining);
-      if (rest) parts.push(rest);
-      remaining = '';
-      break;
-    }
-  }
-  if (!matched && remaining) parts.push(remaining);
-  return <>{parts}</>;
+  return <>{text.split(iconPattern).map((part, index) => EMOJI_ICONS[part.replace(/\uFE0F/g, '')]
+    ? <EmojiIcon key={index} e={part} /> : part)}</>;
 }
-
-// 补充导入（上面引用了但未列出）
-import { EditOutlined, PushpinOutlined, BuildOutlined, DeleteOutlined, CompassOutlined, CloudOutlined, StopOutlined } from '@ant-design/icons';
-
-// ===== 补充映射（UI 常用） =====
-EMOJI_ICONS['🎯'] = <AimOutlined />;
-EMOJI_ICONS['🤖'] = <RobotOutlined />;
-EMOJI_ICONS['📈'] = <FundOutlined />;
-EMOJI_ICONS['🛡'] = <SafetyOutlined />;
-EMOJI_ICONS['☁'] = <CloudOutlined />;
-EMOJI_ICONS['💡'] = <BulbOutlined />;
-EMOJI_ICONS['♻'] = <ReloadOutlined />;
-EMOJI_ICONS['🧠'] = <ExperimentOutlined />;
-EMOJI_ICONS['🕐'] = <ClockCircleOutlined />;
-EMOJI_ICONS['💰'] = <DollarOutlined />;
-EMOJI_ICONS['📦'] = <AppstoreOutlined />;
-EMOJI_ICONS['❓'] = <QuestionCircleOutlined />;
-EMOJI_ICONS['✗'] = <CloseCircleOutlined />;
-EMOJI_ICONS['📌'] = <PushpinOutlined />;
-EMOJI_ICONS['🏭'] = <ShopOutlined />;
-EMOJI_ICONS['📋'] = <ProfileOutlined />;
-EMOJI_ICONS['✅'] = <CheckCircleOutlined />;
-EMOJI_ICONS['❌'] = <CloseCircleOutlined />;
-EMOJI_ICONS['💬'] = <MessageOutlined />;
-EMOJI_ICONS['⚡'] = <ThunderboltOutlined />;
-EMOJI_ICONS['🔒'] = <LockOutlined />;
-EMOJI_ICONS['📊'] = <BarChartOutlined />;
-EMOJI_ICONS['📄'] = <FileTextOutlined />;
-EMOJI_ICONS['📝'] = <EditOutlined />;
-EMOJI_ICONS['📔'] = <BookOutlined />;
-EMOJI_ICONS['📅'] = <CalendarOutlined />;
-EMOJI_ICONS['🔍'] = <SearchOutlined />;
-EMOJI_ICONS['🚫'] = <StopOutlined />;
-EMOJI_ICONS['🗑'] = <DeleteOutlined />;
-EMOJI_ICONS['🔥'] = <FireOutlined />;
 
 // ===== EmojiIcon 组件：JSX 中直接替换 emoji 为 AntD 图标 =====
 export function EmojiIcon({ e, style }: { e: string; style?: React.CSSProperties }) {
-  const icon = EMOJI_ICONS[e] || EMOJI_ICONS[e + '️'];
-  return icon ? <span style={{ display: 'inline-flex', alignItems: 'center', ...style }}>{icon}</span> : <span style={style}>{e}</span>;
+  const key = e.replace(/\uFE0F/g, '');
+  return <span className="app-icon" data-ui-icon={key} aria-hidden="true" style={style}>{EMOJI_ICONS[key] || e}</span>;
 }

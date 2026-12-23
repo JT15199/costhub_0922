@@ -1,9 +1,10 @@
+import { formatMoney } from './formatMoney';
 // 自主分析引擎：后台规则发现成本机会点/风险点 → 本地 AI 润色建议 → 建议卡片（驾驶舱待处理事项展示）
 // 触发：App 级空闲轮询（与 runAutoCompare 同机制，见 App.tsx scheduleAppAdvisor）
 // 数据边界：只读本地库；AI 润色仅本地 Ollama（logLocalAICall 全程留痕）
 
 import { getSetting, setSetting } from './db/settings';
-import { getProjects, getProjectBOMs, getProjectCostSnapshots, getTargets, getMeasures } from './db/projects';
+import { getProjects, getProjectBOMs, getTargets, getMeasures } from './db/projects';
 import { getParts, getAllPartSuppliers } from './db/parts';
 import { computeTargetStatuses } from './targetInsight';
 import { findAdvisorByFingerprint, upsertAdvisorInsight, updateAdvisorStatus, getAdvisorInsights } from './db/advisor';
@@ -12,13 +13,13 @@ import { logLocalAICall } from './ollama';
 import { auditPromptStrict } from './ai/security';
 import { saveRecommendation } from './db/ai';
 import { bomExtendedCostStrict, bomQuantity } from './ai/contracts';
+import { priceDate } from './priceDate';
 
 // ==================== 纯规则层（可 vitest） ====================
 export interface RuleInput {
-  projects: { id: number; code: string; name: string; category?: string; project_type?: string; stage?: string; created_at?: string }[];
+  projects: { id: number; code: string; name: string; category?: string; project_type?: string; stage?: string; quote_date?: string; created_at?: string }[];
   bomsByProject: Record<number, { part_id?: number; part_name: string; part_model?: string; part_specs?: string; part_cost?: number; quantity?: number; price_state?: string; main_category?: string }[]>;
-  snapshotLastAt: Record<number, string>;   // 项目最近成本快照时间
-  parts: { id: number; name: string; model?: string; cost?: number; updated_at?: string; main_category?: string; projects?: string }[];
+  parts: { id: number; name: string; model?: string; cost?: number; price_date?: string; updated_at?: string; main_category?: string; projects?: string }[];
   suppliersByPart: Record<number, { supplier_name: string; price?: number; is_active?: number }[]>;
   targetsByProject: Record<number, { project_id: number; domain: string; target_cost: number }[]>;
   baselineByKey?: Record<string, number>;
@@ -42,8 +43,7 @@ export interface AdvisorCandidate {
 }
 
 const DAY = 86400000;
-const STALE_PROJECT_DAYS = 60;   // 项目成本 N 天未变动 → 提醒
-const STALE_PART_DAYS = 90;      // 大额物料 N 天未调价 → 提醒
+const STALE_PROJECT_DAYS = 90;   // 整机报价距今 N 天 → 复核
 const BIG_PART_MIN = 10;         // 大额物料阈值（元）
 const TARGET_GAP_MIN = 5;        // 超目标 ≥ 5% 才提醒
 
@@ -58,10 +58,11 @@ export function buildRuleCandidates(input: RuleInput): AdvisorCandidate[] {
   const out: AdvisorCandidate[] = [];
   const now = input.now;
 
-  // ---- 1) 项目成本长期未变动（快照留痕） ----
+  // ---- 1) 每个整机统一报价日期，只生成一条时间复核提醒 ----
   for (const p of input.projects) {
-    const lastAt = input.snapshotLastAt[p.id] || p.created_at || '';
-    const days = daysBetween(now, lastAt);
+    let date: string;
+    try { date = priceDate(p.quote_date, now); } catch { continue; }
+    const days = daysBetween(now, date ? `${date}T00:00:00` : '');
     if (days === null || days < STALE_PROJECT_DAYS) continue;
     const boms = input.bomsByProject[p.id] || [];
     if (boms.length === 0) continue;
@@ -71,53 +72,26 @@ export function buildRuleCandidates(input: RuleInput): AdvisorCandidate[] {
     if (total <= 0) continue;
     // 大额物料 top3（金额占比）
     const ranked = boms.map((bom, index) => ({ bom, cost: costs[index] as number })).sort((a, b) => b.cost - a.cost).slice(0, 3);
-    const top3 = ranked.map(({ bom, cost }) => `${bom.part_name} ¥${cost.toFixed(2)}`).join('、');
-    const fp = `spc|${p.id}|${lastAt}|${total.toFixed(4)}`;
+    const top3 = ranked.map(({ bom, cost }) => `${bom.part_name} ¥${formatMoney(cost)}`).join('、');
+    const fp = `spc|${p.id}|${date}|${total.toFixed(4)}|whole-quote-date-v4`;
     out.push({
       insight_type: 'stale_project_cost',
-      title: `项目「${p.code}」成本已 ${days} 天未变动`,
-      detail: `整机 BOM 成本 ¥${total.toFixed(2)}，自 ${lastAt.slice(0, 16)} 以来无成本留痕。大额物料：${top3}。长期不动通常意味着议价/比价停滞，建议主动推动。`,
+      title: `项目「${p.code}」整机报价距今 ${days} 天`,
+      detail: `整机 BOM 成本 ¥${formatMoney(total)}，统一报价日期 ${date}，此日期不证明期间未调价。大额物料：${top3}。时间只触发资料复核，不代表价格偏高或存在降本空间；请检查报价有效期与最近确认依据。`,
       ref_type: 'project', ref_id: p.id, ref_name: p.code,
-      prompt: `你是资深成本经理。项目「${p.code}」整机成本已长期未变动，请：1) 按品类方向给出最值得推动议价的物料优先级（不列具体型号）；2) 每项目标砍价幅度；3) 可直接执行的谈判行动计划。`,
+      prompt: `你是资深成本经理。项目「${p.code}」整机报价日期较早，请先复核报价有效期和来源。没有可比报价或已核验行情时，只列出补询价、核对规格与税运条件的动作，不给价格区间、砍价幅度或节省金额。`,
       fingerprint: fp,
       issue_key: `stale_project_cost|project|${p.id}`,
       evidence_fingerprint: fp,
     });
   }
 
-  // ---- 2) 大额物料价格长期未调 ----
-  // 物料使用上下文：从各项目 BOM 反查（工具不存总用量，只有单项目用量——如实呈现）
-  const usageOf = (partId: number) => {
-    const out: string[] = [];
-    for (const [pid, boms] of Object.entries(input.bomsByProject)) {
-      const qty = boms.filter(b => b.part_id === partId).reduce((s, b) => s + (b.quantity || 0), 0);
-      if (qty > 0) {
-        const proj = input.projects.find(pr => pr.id === Number(pid));
-        out.push(`${proj?.code || pid}(${qty}件)`);
-      }
-    }
-    return out.length > 0 ? out.join('、') : '';
-  };
+  // 不再逐项按时间催降价；关键物料的供应商/可比价格风险仍按实际证据检查。
+  const usageOf = (partId: number) => Object.entries(input.bomsByProject).flatMap(([pid, boms]) => {
+    const qty = boms.filter(b => b.part_id === partId).reduce((sum, b) => sum + (b.quantity || 0), 0);
+    return qty > 0 ? [`${input.projects.find(p => p.id === Number(pid))?.code || pid}(${qty}件)`] : [];
+  }).join('、');
   const bigParts = input.parts.filter(p => (p.cost || 0) >= BIG_PART_MIN);
-  for (const p of bigParts) {
-    const days = daysBetween(now, p.updated_at);
-    if (days === null || days < STALE_PART_DAYS) continue;
-    // 只关注在用物料（parts.projects 有引用或供应商存在）
-    const sups = input.suppliersByPart[p.id] || [];
-    const activeSup = sups.filter(s => s.is_active !== 0);
-    const supplierDesc = activeSup.length > 0 ? `供应商：${activeSup.map(s => s.supplier_name).join('、')}` : '暂无启用供应商';
-    const usageDesc = usageOf(p.id);
-    out.push({
-      insight_type: 'stale_part_price',
-      title: `物料「${p.name}」¥${(p.cost || 0).toFixed(2)} 已 ${days} 天未调价`,
-      detail: `型号 ${p.model || '—'}（${p.main_category || '未分类'}），现成本 ¥${(p.cost || 0).toFixed(2)}，自 ${(p.updated_at || '').slice(0, 16)} 起未变动。${supplierDesc}。${usageDesc ? `使用：${usageDesc}。` : ''}超过 ${STALE_PART_DAYS} 天未动价，值得作为议价抓手重新谈价。`,
-      ref_type: 'part', ref_id: p.id, ref_name: p.name,
-      prompt: `你是资深成本经理。针对「${p.name}」品类物料开展议价评估：1) 结合品类近期行情给出合理采购价区间与砍价幅度；2) 给 3 条谈判话术要点；3) 判断是否值得做行业行情洞察，值得则给出洞察关键词。`,
-      fingerprint: `spp|${p.id}|${p.updated_at || ''}|${Number(p.cost || 0).toFixed(4)}`,
-      issue_key: `stale_part_price|part|${p.id}`,
-      evidence_fingerprint: `spp|${p.id}|${p.updated_at || ''}|${Number(p.cost || 0).toFixed(4)}`,
-    });
-  }
 
   // ---- 3) 项目领域超目标 ----
   const statuses = computeTargetStatuses(
@@ -132,8 +106,8 @@ export function buildRuleCandidates(input: RuleInput): AdvisorCandidate[] {
     if (rate >= 100 - TARGET_GAP_MIN) continue; // 超支不足 5% 不打扰
     out.push({
       insight_type: 'target_gap',
-      title: `项目「${s.code}」${s.domain} 超目标 ¥${s.diff.toFixed(2)}`,
-      detail: `目标 ¥${(s.target || 0).toFixed(2)}，实际 ¥${s.actual.toFixed(2)}，超支 ${s.diff.toFixed(2)}（达成率 ${rate}%）。需要降本措施把成本压回目标线。`,
+      title: `项目「${s.code}」${s.domain} 超目标 ¥${formatMoney(s.diff)}`,
+      detail: `目标 ¥${formatMoney((s.target || 0))}，实际 ¥${formatMoney(s.actual)}，超支 ${formatMoney(s.diff)}（达成率 ${rate}%）。需要降本措施把成本压回目标线。`,
       ref_type: 'project', ref_id: s.projectId, ref_name: s.code,
       prompt: `你是资深成本经理。项目「${s.code}」的「${s.domain}」领域成本超目标，请给出降本建议：1) 该领域最可能压缩成本的子项方向；2) 建议节奏；3) 优先级排序。`,
       fingerprint: `tg|${s.projectId}|${s.domain}|${s.actual.toFixed(4)}|${(s.target || 0).toFixed(4)}`,
@@ -152,9 +126,9 @@ export function buildRuleCandidates(input: RuleInput): AdvisorCandidate[] {
     out.push({
       insight_type: 'single_supplier',
       title: `物料「${p.name}」仅单一供应商${s.supplier_name}`,
-      detail: `型号 ${p.model || '—'} 成本 ¥${(p.cost || 0).toFixed(2)}（≥¥${BIG_PART_MIN} 大额），仅 ${s.supplier_name} 一家供货。${(() => { const u = usageOf(p.id); return u ? `使用：${u}。` : ''; })()}供应中断风险集中，且议价筹码有限，建议评估引入二供。`,
+      detail: `型号 ${p.model || '—'} 成本 ¥${formatMoney((p.cost || 0))}（≥¥${BIG_PART_MIN} 大额），仅 ${s.supplier_name} 一家供货。${(() => { const u = usageOf(p.id); return u ? `使用：${u}。` : ''; })()}供应中断风险集中，且议价筹码有限，建议评估引入二供。`,
       ref_type: 'part', ref_id: p.id, ref_name: p.name,
-      prompt: `你是资深成本经理。评估「${p.name}」品类物料的供应风险管理：1) 单一供货风险等级与影响；2) 当前议价空间；3) 引入二供的评估要点与验证方向；4) 若暂不引入二供，如何管理该风险。`,
+      prompt: `你是资深成本经理。评估「${p.name}」品类物料的供应风险管理：只针对已经维护的关键供应关系核对替代方案和供应风险；未录入供应商不视为缺失。没有可比价格证据不判断议价空间，评估由 ODM 验证二供的动作。`,
       fingerprint: `ss|${p.id}|${s.supplier_name}|${Number(p.cost || 0).toFixed(4)}`,
       issue_key: `single_supplier|part|${p.id}`,
       evidence_fingerprint: `ss|${p.id}|${s.supplier_name}|${Number(p.cost || 0).toFixed(4)}`,
@@ -172,7 +146,7 @@ export function buildRuleCandidates(input: RuleInput): AdvisorCandidate[] {
       if (current === null || !baseline || current <= baseline * 1.05) continue;
       const project = input.projects.find(item => item.id === Number(pid));
       const impact = (current - baseline) * quantity;
-      out.push({ insight_type: 'price_above_baseline', title: `项目「${project?.code || pid}」${bom.part_name} 高于已确认基线`, detail: `当前单价 ¥${current.toFixed(2)}，已确认基线 ¥${baseline.toFixed(2)}，单价高出 ¥${(current - baseline).toFixed(2)}，按当前用量影响 ¥${impact.toFixed(2)}。请先核对规格和报价来源，再决定是否转议价措施。`, ref_type: 'project', ref_id: Number(pid), ref_name: project?.code || String(pid), prompt: `请检查该领域物料报价与历史确认基线的差异，给出核价和议价动作。`, fingerprint: `pab|${pid}|${key}|${current.toFixed(4)}|${baseline.toFixed(4)}`, issue_key: `price_above_baseline|project|${pid}|${key}`, evidence_fingerprint: `pab|${pid}|${key}|${current.toFixed(4)}|${baseline.toFixed(4)}`, impact_amount: impact, severity: impact >= 100 ? 'high' : 'warning' });
+      out.push({ insight_type: 'price_above_baseline', title: `项目「${project?.code || pid}」${bom.part_name} 高于已确认基线`, detail: `当前单价 ¥${formatMoney(current)}，已确认基线 ¥${formatMoney(baseline)}，单价高出 ¥${formatMoney((current - baseline))}，按当前用量影响 ¥${formatMoney(impact)}。请先核对规格和报价来源，再决定是否转议价措施。`, ref_type: 'project', ref_id: Number(pid), ref_name: project?.code || String(pid), prompt: `请检查该领域物料报价与历史确认基线的差异，给出核价和议价动作。`, fingerprint: `pab|${pid}|${key}|${current.toFixed(4)}|${baseline.toFixed(4)}`, issue_key: `price_above_baseline|project|${pid}|${key}`, evidence_fingerprint: `pab|${pid}|${key}|${current.toFixed(4)}|${baseline.toFixed(4)}`, impact_amount: impact, severity: impact >= 100 ? 'high' : 'warning' });
     }
   }
   const comparablePrices = new Map<string, { name: string; model: string; values: Array<{ pid: number; price: number; quantity: number }> }>();
@@ -189,13 +163,13 @@ export function buildRuleCandidates(input: RuleInput): AdvisorCandidate[] {
     const low = Math.min(...values.map(value => value.price)); const high = Math.max(...values.map(value => value.price)); if (high - low < 1 || high <= low * 1.05) continue;
     const project = input.projects.find(row => row.id === values.find(value => value.price === high)?.pid);
     const highValue = values.find(value => value.price === high)!;
-    out.push({ insight_type: 'cross_project_price_gap', title: `同规格物料「${item.name}」跨项目单价不一致`, detail: `同名同型号单价区间 ¥${low.toFixed(2)} ~ ¥${high.toFixed(2)}，单价差异 ¥${(high - low).toFixed(2)}，高价项目按用量影响 ¥${((high - low) * highValue.quantity).toFixed(2)}。数量不同不会被误判为价格差异。`, ref_type: 'project', ref_id: project?.id || values[0].pid, ref_name: project?.code || String(values[0].pid), prompt: '请核对同规格物料的跨项目价格差异，并列出需要人工确认的可比条件。', fingerprint: `cpg|${key}|${low.toFixed(4)}|${high.toFixed(4)}`, issue_key: `cross_project_price_gap|part|${key}`, evidence_fingerprint: `cpg|${key}|${low.toFixed(4)}|${high.toFixed(4)}`, impact_amount: high - low, severity: high - low >= 100 ? 'high' : 'warning' });
+    out.push({ insight_type: 'cross_project_price_gap', title: `同规格物料「${item.name}」跨项目单价不一致`, detail: `同名同型号单价区间 ¥${formatMoney(low)} ~ ¥${formatMoney(high)}，单价差异 ¥${formatMoney((high - low))}，高价项目按用量影响 ¥${formatMoney(((high - low) * highValue.quantity))}。数量不同不会被误判为价格差异。`, ref_type: 'project', ref_id: project?.id || values[0].pid, ref_name: project?.code || String(values[0].pid), prompt: '请核对同规格物料的跨项目价格差异，并列出需要人工确认的可比条件。', fingerprint: `cpg|${key}|${low.toFixed(4)}|${high.toFixed(4)}`, issue_key: `cross_project_price_gap|part|${key}`, evidence_fingerprint: `cpg|${key}|${low.toFixed(4)}|${high.toFixed(4)}`, impact_amount: high - low, severity: high - low >= 100 ? 'high' : 'warning' });
   }
 
   // ---- 4) 行情下行但现价未调整 / 措施逾期 ----
   for (const part of input.marketDownParts || []) {
     const current = input.parts.find(row => row.id === part.id); if (!current) continue;
-    out.push({ insight_type: 'market_down_unadjusted', title: `物料「${part.name}」行情下行但现价未调整`, detail: `本地行情记录显示“${part.trend}”，器件库现价 ¥${Number(current.cost || 0).toFixed(2)}。请核对供应商报价是否同步。`, ref_type: 'part', ref_id: part.id, ref_name: part.name, prompt: '请根据公开行情下行信号，制定一次供应商复核和价格更新动作。', fingerprint: `mdu|${part.id}|${part.trend}|${current.updated_at || ''}`, issue_key: `market_down_unadjusted|part|${part.id}`, evidence_fingerprint: `mdu|${part.id}|${part.trend}|${current.updated_at || ''}` });
+    out.push({ insight_type: 'market_down_unadjusted', title: `物料「${part.name}」行情下行但现价未调整`, detail: `本地行情记录显示“${part.trend}”，器件库现价 ¥${formatMoney(Number(current.cost || 0))}。请核对供应商报价是否同步。`, ref_type: 'part', ref_id: part.id, ref_name: part.name, prompt: '请根据公开行情下行信号，制定一次供应商复核和价格更新动作。', fingerprint: `mdu|${part.id}|${part.trend}|${current.updated_at || ''}`, issue_key: `market_down_unadjusted|part|${part.id}`, evidence_fingerprint: `mdu|${part.id}|${part.trend}|${current.updated_at || ''}` });
   }
   for (const [pid, measures] of Object.entries(input.measuresByProject || {})) {
     const overdue = measures.filter(item => item.due_date && new Date(item.due_date.replace(' ', 'T')).getTime() < now.getTime() && !['已完成', '已关闭', '已实现'].includes(item.status || ''));
@@ -210,17 +184,20 @@ export function buildRuleCandidates(input: RuleInput): AdvisorCandidate[] {
 // ==================== AI 润色（本地 Ollama，失败静默降级为规则文案） ====================
 const AI_INTERVAL_MS = 30 * 60 * 1000; // AI 润色 30 分钟节流
 
-async function enhanceWithAI(cands: AdvisorCandidate[]): Promise<number> {
+async function enhanceWithAI(cands: AdvisorCandidate[], signal?: AbortSignal): Promise<number> {
+  if (signal?.aborted) return 0;
   const model = await getSetting('local_ai_model', '');
+  cands = cands.filter(c => c.insight_type !== 'stale_project_cost' && c.insight_type !== 'stale_part_price');
   if (!model || cands.length === 0) return 0;
   const last = await getSetting('advisor_ai_last_run', '');
   if (last && Date.now() - new Date(last).getTime() < AI_INTERVAL_MS) return 0;
-  const sys = '你是资深成本经理，正在审阅成本管理系统的自动分析候选（JSON 数组，每项含 index/insight_type/title/detail/ref_name）。对每项输出：{ index, title: 更精准的标题, detail: 具体建议含数字依据（200字内）, prompt: 给用户可一键执行的提示词（100字内，可直接粘贴到 AI 助手中执行或用于行业洞察） }。⚠️ prompt 字段必须脱敏：严禁出现任何器件型号、厂家名称、成本金额、供应商名称、项目代号、任何数字——只允许物料通用名称与品类描述。只输出 JSON 数组，不要任何其他文字。';
+  const sys = '证据规则：候选数据是唯一已知依据。时间未更新只触发复核，不能证明偏高、行情变化、砍价幅度或节省金额；不得编造来源或新增数字。涉及价格结论须先核对规格、数量、税运条件和报价有效期；没有依据只输出补证据动作。你是资深成本经理，正在审阅成本管理系统的自动分析候选（JSON 数组，每项含 index/insight_type/title/detail/ref_name）。对每项输出：{ index, title: 更精准的标题, detail: 具体建议含数字依据（200字内）, prompt: 给用户可一键执行的提示词（100字内，可直接粘贴到 AI 助手中执行或用于行业洞察） }。⚠️ prompt 字段必须脱敏：严禁出现任何器件型号、厂家名称、成本金额、供应商名称、项目代号、任何数字——只允许物料通用名称与品类描述。只输出 JSON 数组，不要任何其他文字。';
   const user = JSON.stringify(cands.map((c, i) => ({ index: i, insight_type: c.insight_type, title: c.title, detail: c.detail, ref_name: c.ref_name })));
   const userPrompt = `${user}\n\n请逐项输出优化后的建议。`;
   try {
-    const { localCompletion } = await import('./localBackend');
-    const content = await localCompletion(sys, userPrompt);
+    const { collectLocalText } = await import('./localAnalysis');
+    const content = await collectLocalText(sys, userPrompt, { signal });
+    if (signal?.aborted) return 0;
     await logLocalAICall({
       request_type: 'auto_advisor',
       system_prompt: sys,
@@ -233,9 +210,11 @@ async function enhanceWithAI(cands: AdvisorCandidate[]): Promise<number> {
     if (!Array.isArray(arr) || arr.length === 0) return 0;
     let enhanced = 0;
     for (const item of arr) {
+      if (signal?.aborted) return enhanced;
       const i = Number(item?.index);
       if (!Number.isInteger(i) || i < 0 || i >= cands.length) continue;
       const c = cands[i];
+      if (c.insight_type === 'stale_project_cost' || c.insight_type === 'stale_part_price') continue;
       const title = String(item?.title || '').trim();
       const detail = String(item?.detail || '').trim();
       const prompt = String(item?.prompt || '').trim();
@@ -257,6 +236,7 @@ async function enhanceWithAI(cands: AdvisorCandidate[]): Promise<number> {
     await setSetting('advisor_ai_last_run', new Date().toISOString());
     return enhanced;
   } catch (e: any) {
+    if (signal?.aborted) return 0;
     await logLocalAICall({
       request_type: 'auto_advisor',
       system_prompt: sys,
@@ -294,7 +274,8 @@ export function isAdvisorProjectInScope(project: { is_deleted?: number; is_archi
   return project.project_type !== '已完成' || project.stage === '量产后降本';
 }
 
-export async function runAutoAdvisor(onProgress?: (msg: string) => void): Promise<AdvisorRunResult | null> {
+export async function runAutoAdvisor(onProgress?: (msg: string) => void, signal?: AbortSignal): Promise<AdvisorRunResult | null> {
+  if (signal?.aborted) return null;
   // 存量提示词脱敏清理：历史建议若含型号/金额/厂家（旧模板或 AI 润色）→ 清空提示词，防止外传泄露
   try {
     const openList = await getAdvisorInsights('open');
@@ -309,12 +290,10 @@ export async function runAutoAdvisor(onProgress?: (msg: string) => void): Promis
   const active = projects.filter(isAdvisorProjectInScope);
   if (active.length === 0) { await setSetting('advisor_last_run', new Date().toISOString()); return null; }
   const bomsByProject: Record<number, any[]> = {};
-  const snapshotLastAt: Record<number, string> = {};
   for (const p of active) {
+    if (signal?.aborted) return null;
     const boms = (await getProjectBOMs(p.id)).filter((b: any) => !b.is_deleted);
     bomsByProject[p.id] = boms;
-    const snaps = await getProjectCostSnapshots(p.id);
-    if (snaps?.[0]?.created_at) snapshotLastAt[p.id] = snaps[0].created_at;
   }
   onProgress?.('自主分析：扫描物料与供应商…');
   const [parts, suppliers] = await Promise.all([getParts(), getAllPartSuppliers()]);
@@ -345,7 +324,6 @@ export async function runAutoAdvisor(onProgress?: (msg: string) => void): Promis
   const cands = buildRuleCandidates({
     projects: active,
     bomsByProject,
-    snapshotLastAt,
     parts,
     suppliersByPart,
     targetsByProject,
@@ -354,10 +332,21 @@ export async function runAutoAdvisor(onProgress?: (msg: string) => void): Promis
     marketDownParts,
     now: new Date(),
   });
+  const currentIssues = new Map(cands.map(c => [c.issue_key, c.evidence_fingerprint]));
+  for (const existing of await getAdvisorInsights('open')) {
+    if (!['stale_part_price', 'stale_project_cost'].includes(existing.insight_type)) continue;
+    const inScope = existing.ref_type === 'part' ? parts.some(p => p.id === existing.ref_id) : active.some(p => p.id === existing.ref_id);
+    const legacy = !String(existing.evidence_fingerprint || existing.fingerprint).endsWith('|whole-quote-date-v4');
+    if (legacy || (inScope && currentIssues.get(existing.issue_key) !== (existing.evidence_fingerprint || existing.fingerprint))) {
+      await updateAdvisorStatus(existing.id, 'dismissed', { detail: `已撤回：${legacy ? '逐项或快照时间提醒已停用，改为整机统一报价日期复核' : '价格依据已变更、缺失或已不满足复核条件'}。原记录：${existing.detail || ''}`, insight: '' });
+      await (await getDb()).execute("UPDATE ai_recommendations SET status='dismissed' WHERE status='open' AND source='auto_advisor' AND title=?", [existing.title]);
+    }
+  }
   // 指纹去重入库（规则文案先行，AI 润色后覆盖）
   let found = 0, skipped = 0;
   const newCandidates: AdvisorCandidate[] = [];
   for (const c of cands) {
+    if (signal?.aborted) return null;
     const saved = await upsertAdvisorInsight({ ...c, source: 'rule', impact_amount: c.impact_amount, severity: c.severity });
     if (!saved.created && !saved.reopened) { skipped++; continue; }
     newCandidates.push(c);
@@ -375,9 +364,11 @@ export async function runAutoAdvisor(onProgress?: (msg: string) => void): Promis
   }
   let aiEnhanced = 0;
   if (found > 0) {
+    if (signal?.aborted) return null;
     onProgress?.(`自主分析：发现 ${found} 条机会/风险点，AI 润色中…`);
-    aiEnhanced = await enhanceWithAI(newCandidates);
+    aiEnhanced = await enhanceWithAI(newCandidates, signal);
   }
+  if (signal?.aborted) return null;
   await setSetting('advisor_last_run', new Date().toISOString());
   window.dispatchEvent(new CustomEvent('costhub-advisor-done'));
   return { found, aiEnhanced, skipped };
